@@ -26,10 +26,11 @@
   header { display: flex; align-items: center; gap: 8px; padding: 4px 2px 6px; }
   h1 { font-size: 17px; margin: 0; letter-spacing: 2px; font-weight: 700;
     background: linear-gradient(90deg, #7fffe0, #8fb8ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .ver { font-size: 10px; color: var(--muted); letter-spacing: 1px; margin-left: 2px; }
+  .badge.wait2, .badge.waiting { color: #1a1000; background: #ffb13b; border-color: #ffb13b; font-weight: 700; }
   .badge { margin-left: auto; font-size: 11px; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--line);
     color: var(--muted); white-space: nowrap; }
   .badge.live { color: #04140f; background: var(--gps); border-color: var(--gps); font-weight: 700; }
-  .badge.demo { color: #1a1000; background: var(--glo); border-color: var(--glo); font-weight: 700; }
   .badge.wait { color: #fff; border-color: #5b7fb0; }
   .telemetry { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-bottom: 6px; }
   .telemetry div { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 4px 2px; text-align: center; }
@@ -81,7 +82,6 @@
   .dexItem small { color: var(--muted); display: block; font-size: 10px; }
   .dexItem .pill { display: inline-block; font-size: 9px; padding: 1px 6px; border-radius: 999px; margin-left: 5px;
     border: 1px solid var(--line); vertical-align: 1px; letter-spacing: .5px; }
-  .dexItem .pill.demo { color: var(--glo); border-color: rgba(255,177,59,.5); }
   .dexItem .pill.live { color: var(--gps); border-color: rgba(46,242,192,.45); }
   .dexItem .pill.mix { color: #c9b6ff; border-color: rgba(169,139,255,.5); }
   #viewDex { overflow-y: auto; -webkit-overflow-scrolling: touch; }
@@ -107,7 +107,7 @@
 <body>
 <div id="app">
   <header>
-    <h1>SATHUNTER</h1>
+    <h1>SATHUNTER</h1><span class="ver" id="appVer">v1.2</span>
     <div id="badge" class="badge">OFFLINE</div>
   </header>
   <div class="telemetry">
@@ -140,7 +140,6 @@
       </div>
       <div class="controls">
         <button id="connectBtn" class="primary">Connect Flipper</button>
-        <button id="demoBtn">Demo Sky</button>
         <button id="compassBtn">Compass</button>
       </div>
     </section>
@@ -149,7 +148,7 @@
       <div class="bars" id="dexBars"></div>
       <div class="badges" id="dexBadges"></div>
       <div id="dexList"></div>
-      <div class="controls"><button id="autoBtn">Auto-capture: OFF</button><button id="clearDemoBtn">Clear Demo</button><button id="resetDexBtn">Reset Dex</button></div>
+      <div class="controls"><button id="autoBtn">Auto-capture: OFF</button><button id="resetDexBtn">Reset Dex</button></div>
       <div class="backup">
         <div class="lbl">BACKUP &amp; RESTORE</div>
         <div class="controls tight">
@@ -177,7 +176,8 @@
         <p>2. Tap <b>Connect Flipper</b> and pick your Flipper in the list. If the Flipper shows a pairing code, accept the pairing on the iPhone.</p>
         <p>3. Outdoors with the GPS antenna attached, satellites appear on the radar. The outer ring is the horizon, the centre is straight overhead.</p>
         <p>4. Tap a blip to inspect it, then <b>CAPTURE</b> it while it is locked (or has a strong signal) to add it to your Satellite Dex.</p>
-        <p>5. No Flipper nearby? Tap <b>Demo Sky</b>, or press <b>OK</b> on the Flipper to stream a simulated sky over Bluetooth.</p>
+        <p>5. On the Flipper, <b>OK</b> saves the SD card capture log right away. SatHunter is live-only: every capture comes from real satellites received by the Apex 5 GPS.</p>
+        <p class="hint">Web app version <span id="helpVer">v1.2</span></p>
         <p class="hint">Radar rings: horizon 0°, 30°, 60°, centre 90° (zenith). North is up unless Compass is on.</p>
       </div>
     </section>
@@ -215,8 +215,9 @@
     sats: {},          /* key -> {cons, prn, el, az, snr, locked, trail:[], lastSeen, sx, sy} */
     fix: { fix: 0, used: 0, hdop: -1, alt: 0, vis: 0, locked: 0 },
     pending: null,
-    source: 'none',    /* none | ble | demo */
-    flipperDemo: false,
+    bleConnected: false, /* GATT link to the Flipper is up */
+    lastPacketAt: 0,     /* time of last valid frame received over BLE */
+    simFeed: false,      /* test hook only: frames injected by automated checks */
     selected: null,
     heading: 0,
     compassOn: false,
@@ -292,7 +293,7 @@
   function handleLine(line) {
     var p = line.split(',');
     if (p[0] === 'H') {
-      state.pending = { demo: p[3] === '1', sats: {}, fix: null };
+      state.pending = { sats: {}, fix: null };
     } else if (p[0] === 'F' && state.pending) {
       state.pending.fix = {
         fix: +p[1] || 0, used: +p[2] || 0, hdop: p[3] === undefined ? -1 : +p[3],
@@ -312,7 +313,6 @@
   function commitSnapshot(snap) {
     var now = Date.now();
     state.lastFrameAt = now;
-    state.flipperDemo = !!snap.demo;
     if (snap.fix) state.fix = snap.fix;
     var seen = {};
     Object.keys(snap.sats).forEach(function (key) {
@@ -331,7 +331,7 @@
           if (s.trail.length > TRAIL_LEN) s.trail.shift();
         }
       }
-      if (n.locked && !wasLocked && state.source !== 'none') pingSonar();
+      if (n.locked && !wasLocked && state.bleConnected) pingSonar();
       if (state.autoCapture && canCapture(s)) capture(key, true);
       if (dex.caught[key]) {
         var c = dex.caught[key];
@@ -348,54 +348,9 @@
     renderDex();
   }
 
-  /* ---------------- demo sky (in-app) ---------------- */
-  var demoTimer = null;
-  var demoSky = [
-    ['GPS', 3, 62, 20, 1], ['GPS', 7, 41, 95, -1], ['GPS', 8, 15, 160, 1], ['GPS', 11, 74, 250, 1],
-    ['GPS', 17, 28, 300, -1], ['GPS', 22, 9, 340, 1], ['GPS', 30, 50, 200, -1],
-    ['GLO', 65, 55, 60, 1], ['GLO', 72, 33, 140, -1], ['GLO', 81, 12, 230, 1], ['GLO', 88, 68, 310, -1],
-    ['GAL', 4, 47, 40, -1], ['GAL', 11, 80, 180, 1], ['GAL', 19, 22, 270, 1], ['GAL', 26, 6, 120, -1],
-    ['BDS', 204, 58, 80, 1], ['BDS', 211, 36, 190, -1], ['BDS', 219, 18, 330, 1], ['BDS', 226, 70, 10, -1]
-  ];
-  var demoT = 0, demoSeq = 0;
-  function demoStep() {
-    demoT += 1;
-    var lines = ['H,SH1,' + (++demoSeq) + ',1,0'];
-    var used = 0, body = [];
-    demoSky.forEach(function (d, i) {
-      var phase = Math.floor(demoT / 3 + i * 7) % 40;
-      var tri = phase < 20 ? phase : 40 - phase;
-      var el = Math.max(1, Math.min(89, d[2] + tri - 10));
-      var az = (d[3] + d[4] * Math.floor(demoT / 2)) % 360; if (az < 0) az += 360;
-      var snr = 18 + Math.floor(el / 2) + ((demoT + i * 3) % 5); if (el < 10) snr -= 6;
-      var locked = el >= 15 && snr >= 28 ? 1 : 0;
-      used += locked;
-      body.push('S,' + d[0] + ',' + d[1] + ',' + el + ',' + az + ',' + snr + ',' + locked);
-    });
-    lines.push('F,1,' + used + ',9,25,' + demoSky.length + ',' + used);
-    feedText(lines.concat(body, ['E,' + demoSeq]).join('\n') + '\n');
-  }
-  function startDemo() {
-    if (demoTimer) return;
-    if (device) disconnectFlipper(true);
-    state.source = 'demo';
-    demoTimer = setInterval(demoStep, 1000);
-    demoStep();
-    $('demoBtn').classList.add('on');
-    $('demoBtn').textContent = 'Stop Demo';
-    updateBadge();
-  }
-  function stopDemo() {
-    if (demoTimer) clearInterval(demoTimer);
-    demoTimer = null;
-    if (state.source === 'demo') state.source = 'none';
-    $('demoBtn').classList.remove('on');
-    $('demoBtn').textContent = 'Demo Sky';
-    updateBadge();
-  }
-
   /* ---------------- Web Bluetooth ---------------- */
   var device = null, txChar = null, connecting = false;
+  var connSeq = 0; /* increments for every connection attempt; stale events carry an old seq */
   function btAvailable() { return !!(navigator.bluetooth && navigator.bluetooth.requestDevice); }
 
   function connectFlipper() {
@@ -406,93 +361,139 @@
     if (device && device.gatt && device.gatt.connected) { disconnectFlipper(false); return; }
     if (connecting) return;
     connecting = true;
-    stopDemo();
+    var mySeq = ++connSeq;
     $('badge').className = 'badge wait';
     $('badge').textContent = 'CHOOSING…';
+    var chosen = null;
     navigator.bluetooth.requestDevice({
       acceptAllDevices: true,
       optionalServices: [SVC_UUID]
     }).then(function (d) {
+      if (mySeq !== connSeq) throw new Error('superseded');
+      chosen = d;
+      /* Drop the previous device object and its listeners so its late
+         disconnect event can never mark this new connection OFFLINE. */
+      if (device && device !== d) {
+        try { device.removeEventListener('gattserverdisconnected', device._shDisc); } catch (e) {}
+        try { if (device.gatt && device.gatt.connected) device.gatt.disconnect(); } catch (e) {}
+      }
       device = d;
-      device.addEventListener('gattserverdisconnected', onDisconnected);
+      if (d._shDisc) { try { d.removeEventListener('gattserverdisconnected', d._shDisc); } catch (e) {} }
+      d._shDisc = function (ev) { onDisconnected(ev, mySeq, d); };
+      d.addEventListener('gattserverdisconnected', d._shDisc);
       $('badge').textContent = 'CONNECTING…';
-      return device.gatt.connect();
+      return d.gatt.connect();
     }).then(function (server) {
       return server.getPrimaryService(SVC_UUID);
     }).then(function (svc) {
       return svc.getCharacteristic(TX_UUID);
     }).then(function (ch) {
+      if (txChar && txChar._shNotify) { try { txChar.removeEventListener('characteristicvaluechanged', txChar._shNotify); } catch (e) {} }
       txChar = ch;
-      txChar.addEventListener('characteristicvaluechanged', onNotify);
-      return txChar.startNotifications();
+      ch._shNotify = function (ev) { onNotify(ev, mySeq); };
+      ch.addEventListener('characteristicvaluechanged', ch._shNotify);
+      return ch.startNotifications();
     }).then(function () {
+      if (mySeq !== connSeq) return;
       connecting = false;
-      state.source = 'ble';
+      state.bleConnected = true;
+      state.lastPacketAt = 0;
       rxBuf = '';
       $('connectBtn').textContent = 'Disconnect';
       updateBadge();
       toast('Flipper connected');
     }).catch(function (err) {
+      if (mySeq !== connSeq) return;
       connecting = false;
       var msg = (err && err.message) ? err.message : String(err);
       if (/cancel/i.test(msg)) { updateBadge(); return; }
       toast('Connect failed: ' + msg);
-      if (device && device.gatt && device.gatt.connected) { try { device.gatt.disconnect(); } catch (e) {} }
-      device = null; txChar = null;
-      if (state.source === 'ble') state.source = 'none';
+      if (chosen && chosen.gatt && chosen.gatt.connected) { try { chosen.gatt.disconnect(); } catch (e) {} }
+      if (device === chosen) device = null;
+      txChar = null;
+      state.bleConnected = false;
       $('connectBtn').textContent = 'Connect Flipper';
       updateBadge();
     });
   }
 
-  function onNotify(ev) {
+  function onNotify(ev, seq) {
+    if (seq !== undefined && seq !== connSeq) return; /* data from an old connection */
     var v = ev.target.value;
     var bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
     var s = '';
     for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-    feedText(s);
+    feedBleText(s);
   }
 
-  function onDisconnected() {
+  /* Any valid protocol line received over BLE proves the link is alive. */
+  var bleRxBuf = '';
+  function feedBleText(text) {
+    bleRxBuf += text;
+    var idx;
+    while ((idx = bleRxBuf.indexOf('\n')) >= 0) {
+      var line = bleRxBuf.slice(0, idx).replace(/\r$/, '');
+      bleRxBuf = bleRxBuf.slice(idx + 1);
+      if (/^(H,SH1,|F,|S,|E,)/.test(line)) notePacket();
+    }
+    if (bleRxBuf.length > 200) bleRxBuf = '';
+    feedText(text);
+  }
+
+  function notePacket() {
+    state.bleConnected = true;
+    state.lastPacketAt = Date.now();
+    if (!connecting) $('connectBtn').textContent = 'Disconnect';
+    updateBadge();
+  }
+
+  function onDisconnected(ev, seq, dev) {
+    /* Ignore stale disconnect events from an earlier connection attempt or device. */
+    if (seq !== connSeq) return;
+    if (dev && device && dev !== device) return;
+    if (dev && dev.gatt && dev.gatt.connected) return; /* link is actually still up */
     txChar = null;
-    if (state.source === 'ble') state.source = 'none';
+    state.bleConnected = false;
+    state.lastPacketAt = 0;
     $('connectBtn').textContent = 'Connect Flipper';
     updateBadge();
     toast('Flipper disconnected — tap Connect to retry');
   }
 
   function disconnectFlipper(silent) {
+    connSeq++; /* invalidate pending events from this connection */
     if (device && device.gatt && device.gatt.connected) {
       try { device.gatt.disconnect(); } catch (e) {}
     }
     device = null; txChar = null;
-    if (state.source === 'ble') state.source = 'none';
+    state.bleConnected = false;
+    state.lastPacketAt = 0;
     $('connectBtn').textContent = 'Connect Flipper';
     if (!silent) updateBadge();
   }
 
   function updateBadge() {
     var b = $('badge');
-    if (state.source === 'ble') {
-      b.className = 'badge live';
-      b.textContent = state.flipperDemo ? 'FLIPPER · DEMO' : 'FLIPPER LIVE';
-    } else if (state.source === 'demo') {
-      b.className = 'badge demo';
-      b.textContent = 'DEMO SKY';
-    } else {
+    if (connecting) return;
+    if (!state.bleConnected) {
       b.className = 'badge';
       b.textContent = btAvailable() ? 'OFFLINE' : 'NO BLUETOOTH';
+      return;
+    }
+    if (state.lastPacketAt && Date.now() - state.lastPacketAt <= 5000) {
+      b.className = 'badge live';
+      b.textContent = 'LIVE';
+    } else if (!state.lastPacketAt) {
+      b.className = 'badge waiting';
+      b.textContent = 'LINKED · WAITING GPS';
+    } else {
+      b.className = 'badge waiting';
+      b.textContent = 'WAITING';
     }
   }
 
-  /* stale data indicator */
-  setInterval(function () {
-    if (state.source === 'ble' && state.lastFrameAt && Date.now() - state.lastFrameAt > 5000) {
-      $('badge').textContent = 'FLIPPER · NO DATA';
-    } else {
-      updateBadge();
-    }
-  }, 1500);
+  /* 1-second watchdog: LIVE -> WAITING after 5 s without packets, back to LIVE when they resume */
+  setInterval(updateBadge, 1000);
 
   /* ---------------- telemetry ---------------- */
   function updateTelemetry() {
@@ -632,10 +633,10 @@
       ctx.fillText(String(s.prn), p.x, p.y - 9);
     });
 
-    if (state.source === 'none') {
+    if (!state.bleConnected && !Object.keys(state.sats).length) {
       ctx.fillStyle = 'rgba(200, 225, 255, 0.7)';
       ctx.font = '12px -apple-system, sans-serif';
-      ctx.fillText('Connect Flipper or start Demo Sky', CX, CY + R * 0.55);
+      ctx.fillText('Connect Flipper to see live satellites', CX, CY + R * 0.55);
     }
     requestAnimationFrame(draw);
   }
@@ -688,13 +689,9 @@
     var c = dex.caught[key];
     var isNew = !c;
     if (!c) {
-      c = dex.caught[key] = { cons: s.cons, prn: s.prn, bestSnr: 0, lowestEl: 91, highestEl: -1, first: now, count: 0, constellationsAtCapture: 0, liveCount: 0, demoCount: 0 };
+      c = dex.caught[key] = { cons: s.cons, prn: s.prn, bestSnr: 0, lowestEl: 91, highestEl: -1, first: now, count: 0, constellationsAtCapture: 0 };
     }
     c.count++;
-    var src = currentSource();
-    if (src === 'demo') c.demoCount = (c.demoCount || 0) + 1;
-    else c.liveCount = (c.liveCount || 0) + 1;
-    c.source = sourceOf(c);
     c.last = now;
     c.lastSeen = now;
     if (s.snr > c.bestSnr) c.bestSnr = s.snr;
@@ -717,21 +714,7 @@
     return true;
   }
 
-  /* ---------------- backup / source helpers ---------------- */
-  function currentSource() {
-    /* Demo Sky in the app, or the Flipper streaming its own DEMO sky, counts as demo. */
-    if (state.source === 'demo') return 'demo';
-    if (state.source === 'ble' && state.flipperDemo) return 'demo';
-    return 'live';
-  }
-  function sourceOf(c) {
-    if (!c) return 'live';
-    var live = c.liveCount || 0, demo = c.demoCount || 0;
-    if (!live && !demo) return c.source === 'demo' ? 'demo' : 'live'; /* legacy entries count as live */
-    if (live && demo) return 'mix';
-    return demo ? 'demo' : 'live';
-  }
-
+  /* ---------------- backup helpers ---------------- */
   function exportObject() {
     return {
       app: 'SatHunter',
@@ -818,10 +801,7 @@
       if (!inc || typeof inc !== 'object' || !/^[A-Z]{3}-\d{1,3}$/.test(key)) { skipped++; return; }
       var parts = key.split('-');
       var cur = dex.caught[key];
-      var incLive = num(inc.liveCount, 0), incDemo = num(inc.demoCount, 0);
-      if (!incLive && !incDemo) {
-        if (inc.source === 'demo') incDemo = num(inc.count, 1); else incLive = num(inc.count, 1);
-      }
+      if (isDemoOnly(inc)) { skipped++; return; } /* live-only Dex: demo-only captures are not imported */
       if (!cur) {
         cur = dex.caught[key] = {
           cons: typeof inc.cons === 'string' ? inc.cons : parts[0],
@@ -832,9 +812,7 @@
           first: num(inc.first, Date.now()),
           last: num(inc.last, 0) || undefined,
           count: num(inc.count, 1),
-          constellationsAtCapture: num(inc.constellationsAtCapture, 0),
-          liveCount: incLive,
-          demoCount: incDemo
+          constellationsAtCapture: num(inc.constellationsAtCapture, 0)
         };
         added++;
       } else {
@@ -847,13 +825,9 @@
         cur.last = Math.max(num(cur.last, 0), num(inc.last, 0)) || cur.last;
         cur.count = Math.max(num(cur.count, 0), num(inc.count, 0));
         cur.constellationsAtCapture = Math.max(num(cur.constellationsAtCapture, 0), num(inc.constellationsAtCapture, 0));
-        var curLive = cur.liveCount || 0, curDemo = cur.demoCount || 0;
-        if (!curLive && !curDemo) { if (cur.source === 'demo') curDemo = num(cur.count, 1); else curLive = num(cur.count, 1); }
-        cur.liveCount = Math.max(curLive, incLive);
-        cur.demoCount = Math.max(curDemo, incDemo);
         merged++;
       }
-      cur.source = sourceOf(cur);
+      delete cur.source; delete cur.liveCount; delete cur.demoCount;
     });
     if (data.badges && typeof data.badges === 'object') {
       Object.keys(data.badges).forEach(function (b) { if (data.badges[b]) dex.badges[b] = true; });
@@ -869,20 +843,22 @@
     $('importBox').classList.remove('show');
   }
 
-  function clearDemo() {
-    var removed = 0, kept = 0;
+  function isDemoOnly(c) {
+    if (!c) return false;
+    if ((c.liveCount || 0) > 0) return false;
+    return c.source === 'demo' || (c.demoCount || 0) > 0;
+  }
+
+  /* One-time migration to live-only: drop captures that were only ever made in Demo mode. */
+  function migrateLiveOnly() {
+    var removed = 0;
     Object.keys(dex.caught).forEach(function (k) {
       var c = dex.caught[k];
-      var src = sourceOf(c);
-      if (src === 'demo') { delete dex.caught[k]; removed++; }
-      else {
-        if (src === 'mix') { c.demoCount = 0; c.source = 'live'; }
-        kept++;
-      }
+      if (isDemoOnly(c)) { delete dex.caught[k]; removed++; return; }
+      if (c) { delete c.source; delete c.liveCount; delete c.demoCount; }
     });
-    saveDex();
-    renderDex();
-    return { removed: removed, kept: kept };
+    if (removed) saveDex();
+    return removed;
   }
 
   /* ---------------- dex ---------------- */
@@ -921,9 +897,7 @@
     $('dexList').innerHTML = keys.map(function (k) {
       var c = dex.caught[k];
       var col = (CONS[c.cons] || CONS.UNK).color;
-      var src = sourceOf(c);
-      var pill = '<span class="pill ' + src + '">' + (src === 'demo' ? 'DEMO' : src === 'mix' ? 'LIVE+DEMO' : 'LIVE') + '</span>';
-      return '<div class="dexItem"><i style="background:' + col + '"></i><div><b>' + k + '</b>' + pill + '<small>' + (CONS[c.cons] || CONS.UNK).name + '</small></div>' +
+      return '<div class="dexItem"><i style="background:' + col + '"></i><div><b>' + k + '</b><small>' + (CONS[c.cons] || CONS.UNK).name + '</small></div>' +
         '<div><span>Best SNR ' + c.bestSnr + ' · lowest ' + (c.lowestEl <= 90 ? c.lowestEl + '°' : '—') + '</span><small>First ' + fmtDate(c.first) + '</small></div>' +
         '<div>×' + c.count + '</div></div>';
     }).join('');
@@ -962,7 +936,6 @@
 
   /* ---------------- UI wiring ---------------- */
   $('connectBtn').addEventListener('click', connectFlipper);
-  $('demoBtn').addEventListener('click', function () { if (demoTimer) stopDemo(); else startDemo(); });
   $('compassBtn').addEventListener('click', toggleCompass);
   $('cClose').addEventListener('click', function () { state.selected = null; hideCard(); });
   $('captureBtn').addEventListener('click', function () { if (state.selected) capture(state.selected, false); });
@@ -1004,14 +977,6 @@
     if (r.ok) $('importText').value = '';
     reportImport(r);
   });
-  $('clearDemoBtn').addEventListener('click', function () {
-    var n = Object.keys(dex.caught).filter(function (k) { return sourceOf(dex.caught[k]) === 'demo'; }).length;
-    if (!n) { toast('No demo-only captures to clear'); return; }
-    if (window.confirm('Remove ' + n + ' demo-only capture(s)? Real live captures stay.')) {
-      var r = clearDemo();
-      toast('Cleared ' + r.removed + ' demo capture(s)');
-    }
-  });
   $('resetDexBtn').addEventListener('click', function () {
     if (window.confirm('Clear all captured satellites?')) {
       dex = { caught: {}, badges: {} };
@@ -1032,6 +997,7 @@
 
   $('soundBtn').textContent = 'Sound: ' + (state.sound ? 'ON' : 'OFF');
   refreshAuto();
+  migrateLiveOnly();
   renderDex();
   updateTelemetry();
   updateBadge();
@@ -1045,7 +1011,7 @@
   }
 
   /* expose for automated checks */
-  window.SatHunter = { feedText: feedText, state: state, startDemo: startDemo, capture: capture, dex: function () { return dex; }, exportJson: exportJson, importJson: importJson, clearDemo: clearDemo, sourceOf: sourceOf };
+  window.SatHunter = { feedText: feedText, feedBleText: feedBleText, state: state, capture: capture, dex: function () { return dex; }, exportJson: exportJson, importJson: importJson, updateBadge: updateBadge, connectFlipper: connectFlipper, _setDevice: function (d) { device = d; }, _getSeq: function () { return connSeq; }, _disconnectHandler: onDisconnected, _bumpSeq: function () { return ++connSeq; } };
 })();
 </script>
 </body>

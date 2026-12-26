@@ -493,7 +493,7 @@ static inline bool sh_has_fix(const ShState* st) {
 
 /*
  * Frame protocol (ASCII, newline-delimited), Flipper -> phone:
- *   H,SH1,<seq>,<demo 0|1>,<baud>\n            start of a snapshot
+ *   H,SH1,<seq>,0,<baud>                     (4th field reserved, always 0)\n            start of a snapshot
  *   F,<fix>,<used>,<hdop x10>,<alt m>,<visible>,<locked>\n
  *   S,<CONS>,<prn>,<elev>,<az>,<snr>,<locked>\n  one per satellite
  *   E,<seq>\n                                   end of snapshot

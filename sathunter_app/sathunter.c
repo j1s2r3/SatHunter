@@ -12,7 +12,7 @@
  * Target: Momentum mntm-012 (API 87.1), target f7.
  *
  * Controls:
- *   OK     toggle DEMO sky (simulated satellites, streamed over BLE too)
+ *   OK     save the SD capture log now (shows a short confirmation)
  *   Left   cycle GPS baud: AUTO -> 9600 -> 38400 -> 115200 -> AUTO
  *   Right  switch Flipper screen page (overview / constellations)
  *   Back   exit (restores the default Bluetooth profile)
@@ -80,10 +80,8 @@ typedef struct {
     bool bt_started;
 
     ShState gps;
-    ShState demo_state;
     ShLineBuf linebuf;
 
-    bool demo;
     uint8_t baud_mode; /* 0 = auto, 1..3 = sh_bauds[mode-1] */
     uint8_t baud_idx; /* currently applied index */
     bool baud_locked; /* auto mode found valid NMEA */
@@ -110,6 +108,8 @@ typedef struct {
     bool captures_changed; /* any change incl. counters, saved on exit */
     uint32_t last_flush_tick;
     bool sd_ok;
+    uint8_t saved_toast; /* ticks left to show save confirmation */
+    bool saved_ok;
 } SatHunterApp;
 
 /* ------------------------------------------------------------------ */
@@ -211,62 +211,6 @@ static void txq_pump(SatHunterApp* app) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Demo sky                                                            */
-/* ------------------------------------------------------------------ */
-
-static void demo_generate(ShState* st, uint32_t t_s) {
-    static const struct {
-        uint8_t cons;
-        uint16_t prn;
-        int base_el;
-        int base_az;
-        int speed; /* azimuth drift */
-    } sky[] = {
-        {ShConstGps, 3, 62, 20, 1},    {ShConstGps, 7, 41, 95, -1},
-        {ShConstGps, 8, 15, 160, 1},   {ShConstGps, 11, 74, 250, 1},
-        {ShConstGps, 17, 28, 300, -1}, {ShConstGps, 22, 9, 340, 1},
-        {ShConstGps, 30, 50, 200, -1}, {ShConstGlonass, 65, 55, 60, 1},
-        {ShConstGlonass, 72, 33, 140, -1}, {ShConstGlonass, 81, 12, 230, 1},
-        {ShConstGlonass, 88, 68, 310, -1}, {ShConstGalileo, 4, 47, 40, -1},
-        {ShConstGalileo, 11, 80, 180, 1},  {ShConstGalileo, 19, 22, 270, 1},
-        {ShConstGalileo, 26, 6, 120, -1},  {ShConstBeidou, 204, 58, 80, 1},
-        {ShConstBeidou, 211, 36, 190, -1}, {ShConstBeidou, 219, 18, 330, 1},
-        {ShConstBeidou, 226, 70, 10, -1},
-    };
-    const size_t n = sizeof(sky) / sizeof(sky[0]);
-    sh_state_init(st);
-    uint8_t used = 0;
-    for(size_t i = 0; i < n; i++) {
-        ShSat* s = &st->sats[st->count++];
-        memset(s, 0, sizeof(*s));
-        s->cons = sky[i].cons;
-        s->prn = sky[i].prn;
-        /* slow elevation bobbing + azimuth drift */
-        int phase = (int)((t_s / 3u + i * 7u) % 40u);
-        int tri = phase < 20 ? phase : 40 - phase; /* 0..20 */
-        int el = sky[i].base_el + tri - 10;
-        if(el < 1) el = 1;
-        if(el > 89) el = 89;
-        int az = (sky[i].base_az + sky[i].speed * (int)(t_s / 2u)) % 360;
-        if(az < 0) az += 360;
-        s->elev = (int8_t)el;
-        s->az = (int16_t)az;
-        int snr = 18 + el / 2 + (int)((t_s + i * 3u) % 5u);
-        if(el < 10) snr -= 6;
-        s->snr = (uint8_t)snr;
-        s->locked = (el >= 15) && (snr >= 28);
-        if(s->locked) used++;
-    }
-    st->fix_quality = 1;
-    st->fix_type = 3;
-    st->sats_used = used;
-    st->hdop_x10 = 9;
-    st->alt_m = 25;
-    st->have_alt = true;
-    st->any_sentence = true;
-}
-
-/* ------------------------------------------------------------------ */
 /* SD card capture log                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -321,9 +265,8 @@ static bool captures_save(SatHunterApp* app) {
 }
 
 static void captures_update(SatHunterApp* app) {
-    if(app->demo) return; /* Demo sky is never logged */
     uint8_t before_dirty = app->captures->dirty ? 1 : 0;
-    uint8_t n = sh_cap_observe_state(app->captures, &app->gps, false);
+    uint8_t n = sh_cap_observe_state(app->captures, &app->gps);
     if(n > 0) app->captures_changed = true;
     (void)before_dirty;
     if(app->captures->dirty && (app->ticks - app->last_flush_tick) >= SH_FLUSH_TICKS) {
@@ -382,15 +325,12 @@ static void baud_autodetect(SatHunterApp* app) {
     }
 }
 
-static const ShState* active_state(const SatHunterApp* app) {
-    return app->demo ? &app->demo_state : &app->gps;
-}
-
 static void make_snapshot(SatHunterApp* app) {
-    const ShState* st = active_state(app);
+    const ShState* st = &app->gps;
     app->seq++;
+    /* field 4 stays 0 (live) so the wire format is unchanged */
     app->snapshot_len = sh_build_snapshot(
-        st, app->seq, app->demo, current_baud(app), app->snapshot, sizeof(app->snapshot));
+        st, app->seq, false, current_baud(app), app->snapshot, sizeof(app->snapshot));
     if(app->ble_connected) {
         txq_push(app, (const uint8_t*)app->snapshot, app->snapshot_len);
     }
@@ -406,10 +346,10 @@ static void tick(SatHunterApp* app) {
     uint32_t now = app->ticks * TICK_MS;
     if((app->ticks % SNAPSHOT_TICKS) == 0) {
         sh_expire(&app->gps, now);
-        if(app->demo) demo_generate(&app->demo_state, app->ticks / 10u);
         captures_update(app);
         make_snapshot(app);
     }
+    if(app->saved_toast) app->saved_toast--;
     txq_pump(app);
 }
 
@@ -418,11 +358,9 @@ static void handle_input(SatHunterApp* app, const InputEvent* in) {
     if(in->key == InputKeyBack && in->type == InputTypeShort) {
         app->running = false;
     } else if(in->key == InputKeyOk && in->type == InputTypeShort) {
-        app->demo = !app->demo;
-        if(app->demo) demo_generate(&app->demo_state, app->ticks / 10u);
-        app->txq_head = 0;
-        app->txq_len = 0;
-        make_snapshot(app);
+        /* Force an immediate SD save of the capture log */
+        app->saved_ok = captures_save(app);
+        app->saved_toast = 20; /* 2 s */
     } else if(in->key == InputKeyLeft && in->type == InputTypeShort) {
         app->baud_mode = (uint8_t)((app->baud_mode + 1) % (BAUD_COUNT + 1));
         apply_baud_mode(app);
@@ -438,7 +376,7 @@ static void handle_input(SatHunterApp* app, const InputEvent* in) {
 static void draw_callback(Canvas* canvas, void* context) {
     SatHunterApp* app = context;
     furi_mutex_acquire(app->mutex, FuriWaitForever);
-    const ShState* st = active_state(app);
+    const ShState* st = &app->gps;
     char buf[40];
 
     canvas_clear(canvas);
@@ -454,9 +392,7 @@ static void draw_callback(Canvas* canvas, void* context) {
     canvas_draw_line(canvas, 0, 11, 127, 11);
 
     if(app->page == 0) {
-        if(app->demo) {
-            canvas_draw_str(canvas, 2, 21, "DEMO sky");
-        } else if(app->uart_busy || !app->serial_open) {
+        if(app->uart_busy || !app->serial_open) {
             canvas_draw_str(canvas, 2, 21, "GPS port busy");
         } else if(app->gps.lines_ok == 0) {
             canvas_draw_str(canvas, 2, 21, app->rx_bytes ? "GPS: bad data" : "GPS: no data");
@@ -527,15 +463,19 @@ static void draw_callback(Canvas* canvas, void* context) {
         snprintf(
             buf,
             sizeof(buf),
-            "BLE tx %lu B  SD:%u%s",
+            "BLE tx %lu B  SD:%u",
             (unsigned long)app->ble_sent_bytes,
-            (unsigned)app->captures->count,
-            app->demo ? " DEMO" : "");
+            (unsigned)app->captures->count);
         canvas_draw_str(canvas, 2, 52, buf);
     }
 
-    canvas_draw_str_aligned(
-        canvas, 64, 63, AlignCenter, AlignBottom, app->demo ? "OK: Live GPS" : "OK: Demo sky");
+    if(app->saved_toast) {
+        canvas_draw_str_aligned(
+            canvas, 64, 63, AlignCenter, AlignBottom,
+            app->saved_ok ? "Saved to SD card" : "SD save failed");
+    } else {
+        canvas_draw_str_aligned(canvas, 64, 63, AlignCenter, AlignBottom, "OK: Save to SD");
+    }
     furi_mutex_release(app->mutex);
 }
 
@@ -560,7 +500,6 @@ int32_t sathunter_app(void* p) {
     SatHunterApp* app = malloc(sizeof(SatHunterApp));
     memset(app, 0, sizeof(SatHunterApp));
     sh_state_init(&app->gps);
-    sh_state_init(&app->demo_state);
     sh_line_init(&app->linebuf);
 
     app->mutex = furi_mutex_alloc(FuriMutexTypeNormal);

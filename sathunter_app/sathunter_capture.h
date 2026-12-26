@@ -2,8 +2,8 @@
  * SatHunter — portable SD-card capture table (deduplicated, CSV serialisable).
  * Pure C99, no Flipper dependencies, so it can be unit-tested on a PC.
  *
- * A real (non-Demo) satellite is "captured" while it is locked (used in the
- * fix) or has SNR >= SH_CAP_SNR_MIN. One row per unique constellation+PRN.
+ * A satellite is "captured" while it is locked (used in the fix) or has
+ * SNR >= SH_CAP_SNR_MIN. One row per unique constellation+PRN.
  *
  * CSV format (/ext/apps_data/sathunter/captures.csv):
  *   constellation,prn,best_snr,min_elev,max_elev,last_az,locked_seen,captures_count
@@ -63,8 +63,7 @@ static inline bool sh_cap_qualifies(const ShSat* s) {
 }
 
 /* Record one observation. Returns true if the satellite is now (or already) in the table. */
-static inline bool sh_cap_observe(ShCaptureTable* t, const ShSat* s, bool demo) {
-    if(demo) return false; /* never log Demo sky */
+static inline bool sh_cap_observe(ShCaptureTable* t, const ShSat* s) {
     if(!sh_cap_qualifies(s)) return false;
     if(s->cons == ShConstUnknown || s->prn == 0) return false;
 
@@ -113,11 +112,10 @@ static inline bool sh_cap_observe(ShCaptureTable* t, const ShSat* s, bool demo) 
 }
 
 /* Record every qualifying satellite of a snapshot. Returns number of qualifying sats. */
-static inline uint8_t sh_cap_observe_state(ShCaptureTable* t, const ShState* st, bool demo) {
-    if(demo) return 0;
+static inline uint8_t sh_cap_observe_state(ShCaptureTable* t, const ShState* st) {
     uint8_t n = 0;
     for(uint8_t i = 0; i < st->count; i++) {
-        if(sh_cap_observe(t, &st->sats[i], false)) n++;
+        if(sh_cap_observe(t, &st->sats[i])) n++;
     }
     return n;
 }

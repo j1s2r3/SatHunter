@@ -1,0 +1,9 @@
+App(
+    appid="sathunter",
+    name="SatHunter",
+    apptype=FlipperAppType.EXTERNAL,
+    entry_point="sathunter_app",
+    stack_size=4 * 1024,
+    fap_category="GPIO",
+    fap_version="1.0",
+)

@@ -1,0 +1,814 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#040814">
+<title>SatHunter — Orbital Radar</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.svg">
+<style>
+  :root {
+    --bg: #040814; --panel: rgba(10, 18, 38, 0.92); --line: rgba(120, 200, 255, 0.18);
+    --text: #d9ecff; --muted: #7f9bbd;
+    --gps: #2ef2c0; --glo: #ffb13b; --gal: #a98bff; --bds: #ff5fa2; --qzs: #6ec6ff;
+    --safe-top: env(safe-area-inset-top, 0px); --safe-bot: env(safe-area-inset-bottom, 0px);
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
+    overflow: hidden; }
+  body { background: radial-gradient(ellipse at 50% -10%, #0d1f44 0%, #040814 60%); }
+  #app { display: flex; flex-direction: column; height: 100%;
+    padding: calc(var(--safe-top) + 6px) 10px calc(var(--safe-bot) + 6px); }
+  header { display: flex; align-items: center; gap: 8px; padding: 4px 2px 6px; }
+  h1 { font-size: 17px; margin: 0; letter-spacing: 2px; font-weight: 700;
+    background: linear-gradient(90deg, #7fffe0, #8fb8ff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .badge { margin-left: auto; font-size: 11px; padding: 4px 9px; border-radius: 999px; border: 1px solid var(--line);
+    color: var(--muted); white-space: nowrap; }
+  .badge.live { color: #04140f; background: var(--gps); border-color: var(--gps); font-weight: 700; }
+  .badge.demo { color: #1a1000; background: var(--glo); border-color: var(--glo); font-weight: 700; }
+  .badge.wait { color: #fff; border-color: #5b7fb0; }
+  .telemetry { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-bottom: 6px; }
+  .telemetry div { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; padding: 4px 2px; text-align: center; }
+  .telemetry b { display: block; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .telemetry span { font-size: 9px; color: var(--muted); letter-spacing: 1px; }
+  main { flex: 1; position: relative; min-height: 0; }
+  .view { position: absolute; inset: 0; display: none; }
+  .view.active { display: flex; flex-direction: column; }
+  #radarWrap { flex: 1; position: relative; min-height: 0; display: flex; align-items: center; justify-content: center; }
+  canvas { display: block; touch-action: manipulation; }
+  .legend { display: flex; justify-content: center; gap: 10px; font-size: 10px; color: var(--muted); padding: 3px 0; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; }
+  .controls { display: flex; gap: 6px; padding: 4px 0; }
+  button { font: inherit; color: var(--text); background: rgba(30, 60, 110, 0.55); border: 1px solid var(--line);
+    border-radius: 10px; padding: 9px 8px; font-size: 13px; flex: 1; }
+  button:active { transform: scale(0.97); }
+  button.primary { background: linear-gradient(180deg, #1f7fd1, #155a9c); border-color: #3aa0ff; font-weight: 600; }
+  button.on { border-color: var(--gps); color: var(--gps); }
+  #card { position: absolute; left: 6px; right: 6px; bottom: 6px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 10px 12px; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    box-shadow: 0 8px 30px rgba(0,0,0,0.5); display: none; }
+  #card.show { display: block; animation: pop .18s ease-out; }
+  @keyframes pop { from { transform: translateY(12px); opacity: 0; } to { transform: none; opacity: 1; } }
+  .cardTop { display: flex; align-items: baseline; gap: 8px; }
+  .cardTop .name { font-size: 20px; font-weight: 700; }
+  .cardTop .cons { font-size: 12px; color: var(--muted); }
+  .cardTop .close { margin-left: auto; font-size: 20px; color: var(--muted); padding: 0 4px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 8px 0; }
+  .grid div { text-align: center; background: rgba(255,255,255,0.04); border-radius: 8px; padding: 4px 0; }
+  .grid b { display: block; font-size: 14px; } .grid span { font-size: 9px; color: var(--muted); letter-spacing: 1px; }
+  .snrbar { height: 7px; border-radius: 4px; background: rgba(255,255,255,0.08); overflow: hidden; margin-bottom: 8px; }
+  .snrbar i { display: block; height: 100%; width: 0; transition: width .3s; }
+  #captureBtn { width: 100%; font-size: 16px; font-weight: 700; letter-spacing: 2px; padding: 11px; }
+  #captureBtn.ready { background: linear-gradient(180deg, #23d6a5, #119a74); border-color: #5dffd0; color: #02130d; }
+  #captureBtn:disabled { opacity: .45; }
+  .dexHead { display: flex; align-items: baseline; justify-content: space-between; padding: 2px 2px 6px; }
+  .dexHead b { font-size: 16px; }
+  .bars { display: grid; gap: 5px; margin-bottom: 8px; }
+  .bar { display: grid; grid-template-columns: 38px 1fr 44px; align-items: center; gap: 6px; font-size: 11px; }
+  .bar .track { height: 8px; background: rgba(255,255,255,0.07); border-radius: 4px; overflow: hidden; }
+  .bar .track i { display: block; height: 100%; width: 0; }
+  .badges { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+  .badges span { font-size: 10px; padding: 4px 8px; border-radius: 999px; border: 1px solid var(--line); color: #4d6484; }
+  .badges span.got { color: #04140f; background: linear-gradient(90deg, #ffe08a, #ffb13b); border-color: transparent; font-weight: 700; }
+  #dexList { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; display: grid; gap: 5px; padding-bottom: 6px; }
+  .dexItem { display: grid; grid-template-columns: 10px 78px 1fr auto; gap: 8px; align-items: center; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; font-size: 12px; }
+  .dexItem i { width: 10px; height: 10px; border-radius: 50%; }
+  .dexItem small { color: var(--muted); display: block; font-size: 10px; }
+  .empty { color: var(--muted); text-align: center; padding: 30px 10px; font-size: 13px; }
+  nav { display: flex; gap: 6px; padding-top: 4px; }
+  nav button { padding: 10px 6px; }
+  nav button.active { background: rgba(60, 120, 200, 0.55); border-color: #5aa8ff; }
+  #toast { position: fixed; left: 50%; top: calc(var(--safe-top) + 60px); transform: translateX(-50%);
+    background: rgba(20, 40, 80, 0.95); border: 1px solid #5aa8ff; padding: 8px 14px; border-radius: 12px; font-size: 13px;
+    opacity: 0; transition: opacity .25s; pointer-events: none; z-index: 5; max-width: 90%; text-align: center; }
+  #toast.show { opacity: 1; }
+  .hint { font-size: 11px; color: var(--muted); text-align: center; padding: 2px 0; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <h1>SATHUNTER</h1>
+    <div id="badge" class="badge">OFFLINE</div>
+  </header>
+  <div class="telemetry">
+    <div><b id="tFix">—</b><span>FIX</span></div>
+    <div><b id="tVis">0</b><span>VISIBLE</span></div>
+    <div><b id="tLock">0</b><span>LOCKED</span></div>
+    <div><b id="tHdop">—</b><span>HDOP</span></div>
+    <div><b id="tAlt">—</b><span>ALT</span></div>
+  </div>
+  <main>
+    <section id="viewRadar" class="view active">
+      <div id="radarWrap"><canvas id="radar"></canvas>
+      <div id="card">
+        <div class="cardTop"><span class="name" id="cName">GPS-00</span><span class="cons" id="cCons"></span><span class="close" id="cClose">×</span></div>
+        <div class="grid">
+          <div><b id="cEl">—</b><span>ELEV</span></div>
+          <div><b id="cAz">—</b><span>AZIMUTH</span></div>
+          <div><b id="cSnr">—</b><span>SNR</span></div>
+          <div><b id="cLock">—</b><span>STATUS</span></div>
+        </div>
+        <div class="snrbar"><i id="cSnrBar"></i></div>
+        <button id="captureBtn">CAPTURE</button>
+      </div></div>
+      <div class="legend">
+        <span><i style="background:var(--gps)"></i>GPS</span>
+        <span><i style="background:var(--glo)"></i>GLONASS</span>
+        <span><i style="background:var(--gal)"></i>Galileo</span>
+        <span><i style="background:var(--bds)"></i>BeiDou</span>
+        <span>◉ locked</span><span>• visible</span>
+      </div>
+      <div class="controls">
+        <button id="connectBtn" class="primary">Connect Flipper</button>
+        <button id="demoBtn">Demo Sky</button>
+        <button id="compassBtn">Compass</button>
+      </div>
+    </section>
+    <section id="viewDex" class="view">
+      <div class="dexHead"><b>Satellite Dex</b><span id="dexCount" class="hint">0 captured</span></div>
+      <div class="bars" id="dexBars"></div>
+      <div class="badges" id="dexBadges"></div>
+      <div id="dexList"></div>
+      <div class="controls"><button id="autoBtn">Auto-capture: OFF</button><button id="resetDexBtn">Reset Dex</button></div>
+    </section>
+    <section id="viewHelp" class="view">
+      <div id="dexList" style="font-size:13px; line-height:1.45; padding: 4px 4px;">
+        <p><b>How to play</b></p>
+        <p>1. Turn on Bluetooth on the Flipper (Settings → Bluetooth). Plug in the Apex 5 and open <b>SatHunter</b> from Apps → GPIO.</p>
+        <p>2. Tap <b>Connect Flipper</b> and pick your Flipper in the list. If the Flipper shows a pairing code, accept the pairing on the iPhone.</p>
+        <p>3. Outdoors with the GPS antenna attached, satellites appear on the radar. The outer ring is the horizon, the centre is straight overhead.</p>
+        <p>4. Tap a blip to inspect it, then <b>CAPTURE</b> it while it is locked (or has a strong signal) to add it to your Satellite Dex.</p>
+        <p>5. No Flipper nearby? Tap <b>Demo Sky</b>, or press <b>OK</b> on the Flipper to stream a simulated sky over Bluetooth.</p>
+        <p class="hint">Radar rings: horizon 0°, 30°, 60°, centre 90° (zenith). North is up unless Compass is on.</p>
+      </div>
+    </section>
+  </main>
+  <nav>
+    <button data-view="viewRadar" class="active">Radar</button>
+    <button data-view="viewDex">Dex</button>
+    <button data-view="viewHelp">Help</button>
+    <button id="soundBtn">Sound: ON</button>
+  </nav>
+</div>
+<div id="toast"></div>
+<script>
+(function () {
+  'use strict';
+
+  /* Flipper BLE Serial profile UUIDs (verified from Momentum mntm-012 firmware). */
+  var SVC_UUID = '8fe5b3d5-2e7f-4a98-2a48-7acc60fe0000';
+  var TX_UUID = '19ed82ae-ed21-4c9d-4145-228e61fe0000'; /* Flipper -> phone (indicate) */
+  var RX_UUID = '19ed82ae-ed21-4c9d-4145-228e62fe0000'; /* phone -> Flipper (write) */
+
+  var CONS = {
+    GPS: { color: '#2ef2c0', name: 'GPS', total: 32 },
+    GLO: { color: '#ffb13b', name: 'GLONASS', total: 24 },
+    GAL: { color: '#a98bff', name: 'Galileo', total: 30 },
+    BDS: { color: '#ff5fa2', name: 'BeiDou', total: 45 },
+    QZS: { color: '#6ec6ff', name: 'QZSS', total: 4 },
+    NIC: { color: '#dddddd', name: 'NavIC', total: 7 },
+    UNK: { color: '#aaaaaa', name: 'Unknown', total: 1 }
+  };
+  var SNR_CAPTURE_MIN = 30;
+  var TRAIL_LEN = 40;
+
+  var state = {
+    sats: {},          /* key -> {cons, prn, el, az, snr, locked, trail:[], lastSeen, sx, sy} */
+    fix: { fix: 0, used: 0, hdop: -1, alt: 0, vis: 0, locked: 0 },
+    pending: null,
+    source: 'none',    /* none | ble | demo */
+    flipperDemo: false,
+    selected: null,
+    heading: 0,
+    compassOn: false,
+    sound: true,
+    autoCapture: false,
+    lastFrameAt: 0
+  };
+
+  var dex = loadDex();
+
+  /* ---------------- storage ---------------- */
+  function loadDex() {
+    try {
+      var d = JSON.parse(localStorage.getItem('sathunter.dex.v1') || '{}');
+      if (!d.caught) d.caught = {};
+      if (!d.badges) d.badges = {};
+      return d;
+    } catch (e) { return { caught: {}, badges: {} }; }
+  }
+  function saveDex() {
+    try { localStorage.setItem('sathunter.dex.v1', JSON.stringify(dex)); } catch (e) {}
+  }
+  try {
+    state.sound = localStorage.getItem('sathunter.sound') !== '0';
+    state.autoCapture = localStorage.getItem('sathunter.auto') === '1';
+  } catch (e) {}
+
+  /* ---------------- DOM helpers ---------------- */
+  function $(id) { return document.getElementById(id); }
+  var toastTimer = null;
+  function toast(msg) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2200);
+  }
+
+  /* ---------------- audio ---------------- */
+  var audioCtx = null;
+  function tone(freq, dur, type, gain) {
+    if (!state.sound) return;
+    try {
+      if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = type || 'sine';
+      o.frequency.value = freq;
+      g.gain.value = gain || 0.08;
+      o.connect(g); g.connect(audioCtx.destination);
+      var now = audioCtx.currentTime;
+      g.gain.setValueAtTime(g.gain.value, now);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      o.start(now); o.stop(now + dur);
+    } catch (e) {}
+  }
+  function chimeCapture() { tone(880, 0.12, 'triangle'); setTimeout(function () { tone(1320, 0.18, 'triangle'); }, 110); }
+  function pingSonar() { tone(520, 0.25, 'sine', 0.04); }
+
+  /* ---------------- protocol ---------------- */
+  var rxBuf = '';
+  function feedText(text) {
+    rxBuf += text;
+    var idx;
+    while ((idx = rxBuf.indexOf('\n')) >= 0) {
+      var line = rxBuf.slice(0, idx).replace(/\r$/, '');
+      rxBuf = rxBuf.slice(idx + 1);
+      handleLine(line);
+    }
+    if (rxBuf.length > 200) rxBuf = '';
+  }
+
+  function handleLine(line) {
+    var p = line.split(',');
+    if (p[0] === 'H') {
+      state.pending = { demo: p[3] === '1', sats: {}, fix: null };
+    } else if (p[0] === 'F' && state.pending) {
+      state.pending.fix = {
+        fix: +p[1] || 0, used: +p[2] || 0, hdop: p[3] === undefined ? -1 : +p[3],
+        alt: +p[4] || 0, vis: +p[5] || 0, locked: +p[6] || 0
+      };
+    } else if (p[0] === 'S' && state.pending) {
+      var key = p[1] + '-' + p[2];
+      state.pending.sats[key] = {
+        cons: p[1], prn: +p[2], el: +p[3], az: +p[4], snr: +p[5] || 0, locked: p[6] === '1'
+      };
+    } else if (p[0] === 'E' && state.pending) {
+      commitSnapshot(state.pending);
+      state.pending = null;
+    }
+  }
+
+  function commitSnapshot(snap) {
+    var now = Date.now();
+    state.lastFrameAt = now;
+    state.flipperDemo = !!snap.demo;
+    if (snap.fix) state.fix = snap.fix;
+    var seen = {};
+    Object.keys(snap.sats).forEach(function (key) {
+      var n = snap.sats[key];
+      seen[key] = true;
+      var s = state.sats[key];
+      if (!s) {
+        s = state.sats[key] = { cons: n.cons, prn: n.prn, trail: [] };
+      }
+      var wasLocked = s.locked;
+      s.el = n.el; s.az = n.az; s.snr = n.snr; s.locked = n.locked; s.lastSeen = now;
+      if (n.el >= 0 && n.az >= 0) {
+        var last = s.trail[s.trail.length - 1];
+        if (!last || last.el !== n.el || last.az !== n.az) {
+          s.trail.push({ el: n.el, az: n.az });
+          if (s.trail.length > TRAIL_LEN) s.trail.shift();
+        }
+      }
+      if (n.locked && !wasLocked && state.source !== 'none') pingSonar();
+      if (state.autoCapture && canCapture(s)) capture(key, true);
+      if (dex.caught[key]) {
+        var c = dex.caught[key];
+        c.lastSeen = now;
+        if (n.snr > c.bestSnr) c.bestSnr = n.snr;
+      }
+    });
+    Object.keys(state.sats).forEach(function (key) {
+      if (!seen[key]) delete state.sats[key];
+    });
+    if (state.selected && !state.sats[state.selected]) { state.selected = null; hideCard(); }
+    updateTelemetry();
+    if (state.selected) showCard(state.selected);
+    renderDex();
+  }
+
+  /* ---------------- demo sky (in-app) ---------------- */
+  var demoTimer = null;
+  var demoSky = [
+    ['GPS', 3, 62, 20, 1], ['GPS', 7, 41, 95, -1], ['GPS', 8, 15, 160, 1], ['GPS', 11, 74, 250, 1],
+    ['GPS', 17, 28, 300, -1], ['GPS', 22, 9, 340, 1], ['GPS', 30, 50, 200, -1],
+    ['GLO', 65, 55, 60, 1], ['GLO', 72, 33, 140, -1], ['GLO', 81, 12, 230, 1], ['GLO', 88, 68, 310, -1],
+    ['GAL', 4, 47, 40, -1], ['GAL', 11, 80, 180, 1], ['GAL', 19, 22, 270, 1], ['GAL', 26, 6, 120, -1],
+    ['BDS', 204, 58, 80, 1], ['BDS', 211, 36, 190, -1], ['BDS', 219, 18, 330, 1], ['BDS', 226, 70, 10, -1]
+  ];
+  var demoT = 0, demoSeq = 0;
+  function demoStep() {
+    demoT += 1;
+    var lines = ['H,SH1,' + (++demoSeq) + ',1,0'];
+    var used = 0, body = [];
+    demoSky.forEach(function (d, i) {
+      var phase = Math.floor(demoT / 3 + i * 7) % 40;
+      var tri = phase < 20 ? phase : 40 - phase;
+      var el = Math.max(1, Math.min(89, d[2] + tri - 10));
+      var az = (d[3] + d[4] * Math.floor(demoT / 2)) % 360; if (az < 0) az += 360;
+      var snr = 18 + Math.floor(el / 2) + ((demoT + i * 3) % 5); if (el < 10) snr -= 6;
+      var locked = el >= 15 && snr >= 28 ? 1 : 0;
+      used += locked;
+      body.push('S,' + d[0] + ',' + d[1] + ',' + el + ',' + az + ',' + snr + ',' + locked);
+    });
+    lines.push('F,1,' + used + ',9,25,' + demoSky.length + ',' + used);
+    feedText(lines.concat(body, ['E,' + demoSeq]).join('\n') + '\n');
+  }
+  function startDemo() {
+    if (demoTimer) return;
+    if (device) disconnectFlipper(true);
+    state.source = 'demo';
+    demoTimer = setInterval(demoStep, 1000);
+    demoStep();
+    $('demoBtn').classList.add('on');
+    $('demoBtn').textContent = 'Stop Demo';
+    updateBadge();
+  }
+  function stopDemo() {
+    if (demoTimer) clearInterval(demoTimer);
+    demoTimer = null;
+    if (state.source === 'demo') state.source = 'none';
+    $('demoBtn').classList.remove('on');
+    $('demoBtn').textContent = 'Demo Sky';
+    updateBadge();
+  }
+
+  /* ---------------- Web Bluetooth ---------------- */
+  var device = null, txChar = null, connecting = false;
+  function btAvailable() { return !!(navigator.bluetooth && navigator.bluetooth.requestDevice); }
+
+  function connectFlipper() {
+    if (!btAvailable()) {
+      toast('Web Bluetooth not available here. Open this page in Bluefy.');
+      return;
+    }
+    if (device && device.gatt && device.gatt.connected) { disconnectFlipper(false); return; }
+    if (connecting) return;
+    connecting = true;
+    stopDemo();
+    $('badge').className = 'badge wait';
+    $('badge').textContent = 'CHOOSING…';
+    navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [SVC_UUID]
+    }).then(function (d) {
+      device = d;
+      device.addEventListener('gattserverdisconnected', onDisconnected);
+      $('badge').textContent = 'CONNECTING…';
+      return device.gatt.connect();
+    }).then(function (server) {
+      return server.getPrimaryService(SVC_UUID);
+    }).then(function (svc) {
+      return svc.getCharacteristic(TX_UUID);
+    }).then(function (ch) {
+      txChar = ch;
+      txChar.addEventListener('characteristicvaluechanged', onNotify);
+      return txChar.startNotifications();
+    }).then(function () {
+      connecting = false;
+      state.source = 'ble';
+      rxBuf = '';
+      $('connectBtn').textContent = 'Disconnect';
+      updateBadge();
+      toast('Flipper connected');
+    }).catch(function (err) {
+      connecting = false;
+      var msg = (err && err.message) ? err.message : String(err);
+      if (/cancel/i.test(msg)) { updateBadge(); return; }
+      toast('Connect failed: ' + msg);
+      if (device && device.gatt && device.gatt.connected) { try { device.gatt.disconnect(); } catch (e) {} }
+      device = null; txChar = null;
+      if (state.source === 'ble') state.source = 'none';
+      $('connectBtn').textContent = 'Connect Flipper';
+      updateBadge();
+    });
+  }
+
+  function onNotify(ev) {
+    var v = ev.target.value;
+    var bytes = new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+    var s = '';
+    for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+    feedText(s);
+  }
+
+  function onDisconnected() {
+    txChar = null;
+    if (state.source === 'ble') state.source = 'none';
+    $('connectBtn').textContent = 'Connect Flipper';
+    updateBadge();
+    toast('Flipper disconnected — tap Connect to retry');
+  }
+
+  function disconnectFlipper(silent) {
+    if (device && device.gatt && device.gatt.connected) {
+      try { device.gatt.disconnect(); } catch (e) {}
+    }
+    device = null; txChar = null;
+    if (state.source === 'ble') state.source = 'none';
+    $('connectBtn').textContent = 'Connect Flipper';
+    if (!silent) updateBadge();
+  }
+
+  function updateBadge() {
+    var b = $('badge');
+    if (state.source === 'ble') {
+      b.className = 'badge live';
+      b.textContent = state.flipperDemo ? 'FLIPPER · DEMO' : 'FLIPPER LIVE';
+    } else if (state.source === 'demo') {
+      b.className = 'badge demo';
+      b.textContent = 'DEMO SKY';
+    } else {
+      b.className = 'badge';
+      b.textContent = btAvailable() ? 'OFFLINE' : 'NO BLUETOOTH';
+    }
+  }
+
+  /* stale data indicator */
+  setInterval(function () {
+    if (state.source === 'ble' && state.lastFrameAt && Date.now() - state.lastFrameAt > 5000) {
+      $('badge').textContent = 'FLIPPER · NO DATA';
+    } else {
+      updateBadge();
+    }
+  }, 1500);
+
+  /* ---------------- telemetry ---------------- */
+  function updateTelemetry() {
+    var f = state.fix;
+    var keys = Object.keys(state.sats);
+    var locked = keys.filter(function (k) { return state.sats[k].locked; }).length;
+    $('tFix').textContent = f.fix ? (f.fix >= 2 ? 'DGPS' : '3D/FIX') : 'NONE';
+    $('tFix').style.color = f.fix ? '#2ef2c0' : '#ff7a7a';
+    $('tVis').textContent = keys.length;
+    $('tLock').textContent = locked;
+    $('tHdop').textContent = f.hdop >= 0 ? (f.hdop / 10).toFixed(1) : '—';
+    $('tAlt').textContent = f.fix ? f.alt + 'm' : '—';
+  }
+
+  /* ---------------- radar drawing ---------------- */
+  var canvas = $('radar'), ctx = canvas.getContext('2d');
+  var R = 100, CX = 100, CY = 100, sweep = 0;
+
+  function resize() {
+    var wrap = $('radarWrap');
+    var size = Math.max(120, Math.floor(Math.min(wrap.clientWidth, wrap.clientHeight)));
+    var dpr = window.devicePixelRatio || 1;
+    canvas.style.width = size + 'px';
+    canvas.style.height = size + 'px';
+    canvas.width = Math.floor(size * dpr);
+    canvas.height = Math.floor(size * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    CX = size / 2; CY = size / 2; R = size / 2 - 18;
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', function () { setTimeout(resize, 200); });
+
+  function polar(el, az) {
+    var r = R * (90 - Math.max(0, Math.min(90, el))) / 90;
+    var a = (az - state.heading) * Math.PI / 180;
+    return { x: CX + r * Math.sin(a), y: CY - r * Math.cos(a) };
+  }
+
+  function draw(ts) {
+    var size = CX * 2;
+    ctx.clearRect(0, 0, size, size);
+    /* disc */
+    var g = ctx.createRadialGradient(CX, CY, 0, CX, CY, R);
+    g.addColorStop(0, 'rgba(20, 60, 110, 0.55)');
+    g.addColorStop(1, 'rgba(4, 12, 30, 0.9)');
+    ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill();
+
+    /* sweep */
+    sweep = (ts / 4000) * Math.PI * 2;
+    ctx.save();
+    ctx.beginPath(); ctx.arc(CX, CY, R, 0, Math.PI * 2); ctx.clip();
+    for (var k = 0; k < 30; k++) {
+      var a0 = sweep - k * 0.025, a1 = sweep - (k + 1) * 0.025;
+      ctx.beginPath(); ctx.moveTo(CX, CY);
+      ctx.arc(CX, CY, R, a1 - Math.PI / 2, a0 - Math.PI / 2);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(80, 255, 210,' + (0.10 * (1 - k / 30)).toFixed(3) + ')';
+      ctx.fill();
+    }
+    ctx.restore();
+
+    /* rings */
+    ctx.strokeStyle = 'rgba(120, 200, 255, 0.25)';
+    ctx.lineWidth = 1;
+    [0, 30, 60].forEach(function (el) {
+      var r = R * (90 - el) / 90;
+      ctx.beginPath(); ctx.arc(CX, CY, r, 0, Math.PI * 2); ctx.stroke();
+    });
+    ctx.fillStyle = 'rgba(150, 200, 255, 0.55)';
+    ctx.font = '9px -apple-system, sans-serif';
+    ctx.textAlign = 'left';
+    [0, 30, 60].forEach(function (el) {
+      var r = R * (90 - el) / 90;
+      ctx.fillText(el + '°', CX + 3, CY - r + 10);
+    });
+    ctx.textAlign = 'center';
+    ctx.fillText('90°', CX, CY - 4);
+    /* spokes */
+    for (var d = 0; d < 360; d += 30) {
+      var p = polar(0, d);
+      ctx.beginPath(); ctx.moveTo(CX, CY); ctx.lineTo(p.x, p.y);
+      ctx.strokeStyle = d % 90 === 0 ? 'rgba(120,200,255,0.25)' : 'rgba(120,200,255,0.10)';
+      ctx.stroke();
+    }
+    /* compass labels */
+    [['N', 0], ['E', 90], ['S', 180], ['W', 270]].forEach(function (c) {
+      var p = polar(-9, c[1]);
+      ctx.fillStyle = c[0] === 'N' ? '#ff6b6b' : '#9fc4ee';
+      ctx.font = 'bold 12px -apple-system, sans-serif';
+      ctx.fillText(c[0], p.x, p.y + 4);
+    });
+
+    /* trails */
+    Object.keys(state.sats).forEach(function (key) {
+      var s = state.sats[key];
+      if (s.trail.length < 2) return;
+      var col = (CONS[s.cons] || CONS.UNK).color;
+      for (var i = 1; i < s.trail.length; i++) {
+        var a = polar(s.trail[i - 1].el, s.trail[i - 1].az);
+        var b = polar(s.trail[i].el, s.trail[i].az);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
+        ctx.strokeStyle = col; ctx.globalAlpha = 0.08 + 0.45 * (i / s.trail.length);
+        ctx.lineWidth = 1.5; ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    });
+
+    /* satellites */
+    var pulse = 0.5 + 0.5 * Math.sin(ts / 300);
+    Object.keys(state.sats).forEach(function (key) {
+      var s = state.sats[key];
+      if (s.el < 0 || s.az < 0) return;
+      var p = polar(s.el, s.az);
+      s.sx = p.x; s.sy = p.y;
+      var col = (CONS[s.cons] || CONS.UNK).color;
+      var caught = !!dex.caught[key];
+      if (s.locked) {
+        ctx.beginPath(); ctx.arc(p.x, p.y, 8 + pulse * 4, 0, Math.PI * 2);
+        ctx.strokeStyle = col; ctx.globalAlpha = 0.35 + 0.4 * pulse; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.beginPath(); ctx.arc(p.x, p.y, 5, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill();
+      } else {
+        ctx.beginPath(); ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = col; ctx.globalAlpha = s.snr > 0 ? 0.55 : 0.3; ctx.fill(); ctx.globalAlpha = 1;
+      }
+      if (caught) {
+        ctx.beginPath(); ctx.arc(p.x, p.y, 11, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ffe08a'; ctx.setLineDash([2, 3]); ctx.lineWidth = 1; ctx.stroke(); ctx.setLineDash([]);
+      }
+      if (state.selected === key) {
+        ctx.beginPath(); ctx.arc(p.x, p.y, 14, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.5; ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(220, 240, 255, 0.85)';
+      ctx.font = '9px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(String(s.prn), p.x, p.y - 9);
+    });
+
+    if (state.source === 'none') {
+      ctx.fillStyle = 'rgba(200, 225, 255, 0.7)';
+      ctx.font = '12px -apple-system, sans-serif';
+      ctx.fillText('Connect Flipper or start Demo Sky', CX, CY + R * 0.55);
+    }
+    requestAnimationFrame(draw);
+  }
+
+  canvas.addEventListener('click', function (ev) {
+    var rect = canvas.getBoundingClientRect();
+    var x = ev.clientX - rect.left, y = ev.clientY - rect.top;
+    var best = null, bestD = 22;
+    Object.keys(state.sats).forEach(function (key) {
+      var s = state.sats[key];
+      if (s.sx === undefined) return;
+      var dd = Math.hypot(s.sx - x, s.sy - y);
+      if (dd < bestD) { bestD = dd; best = key; }
+    });
+    if (best) { state.selected = best; showCard(best); tone(700, 0.06, 'sine', 0.03); }
+    else { state.selected = null; hideCard(); }
+  });
+
+  /* ---------------- inspection card & capture ---------------- */
+  function canCapture(s) { return !!s && (s.locked || s.snr >= SNR_CAPTURE_MIN); }
+
+  function showCard(key) {
+    var s = state.sats[key];
+    if (!s) return hideCard();
+    var c = CONS[s.cons] || CONS.UNK;
+    $('cName').textContent = s.cons + '-' + (s.prn < 10 ? '0' : '') + s.prn;
+    $('cName').style.color = c.color;
+    $('cCons').textContent = c.name + (dex.caught[key] ? ' · in Dex' : '');
+    $('cEl').textContent = s.el >= 0 ? s.el + '°' : '—';
+    $('cAz').textContent = s.az >= 0 ? s.az + '°' : '—';
+    $('cSnr').textContent = s.snr > 0 ? s.snr : '—';
+    $('cLock').textContent = s.locked ? 'LOCKED' : 'VISIBLE';
+    $('cLock').style.color = s.locked ? '#2ef2c0' : '#9fb6d4';
+    var bar = $('cSnrBar');
+    bar.style.width = Math.min(100, (s.snr / 55) * 100) + '%';
+    bar.style.background = c.color;
+    var btn = $('captureBtn');
+    var ready = canCapture(s);
+    btn.disabled = !ready;
+    btn.classList.toggle('ready', ready);
+    btn.textContent = ready ? (dex.caught[key] ? 'CAPTURE AGAIN' : 'CAPTURE') : 'NEED LOCK OR SNR ≥ ' + SNR_CAPTURE_MIN;
+    $('card').classList.add('show');
+  }
+  function hideCard() { $('card').classList.remove('show'); }
+
+  function capture(key, silent) {
+    var s = state.sats[key];
+    if (!canCapture(s)) return false;
+    var now = Date.now();
+    var c = dex.caught[key];
+    var isNew = !c;
+    if (!c) {
+      c = dex.caught[key] = { cons: s.cons, prn: s.prn, bestSnr: 0, lowestEl: 91, highestEl: -1, first: now, count: 0, constellationsAtCapture: 0 };
+    }
+    c.count++;
+    c.last = now;
+    c.lastSeen = now;
+    if (s.snr > c.bestSnr) c.bestSnr = s.snr;
+    if (s.el >= 0 && s.el < c.lowestEl) c.lowestEl = s.el;
+    if (s.el > c.highestEl) c.highestEl = s.el;
+    var lockedCons = {};
+    Object.keys(state.sats).forEach(function (k) { if (state.sats[k].locked) lockedCons[state.sats[k].cons] = true; });
+    c.constellationsAtCapture = Math.max(c.constellationsAtCapture || 0, Object.keys(lockedCons).length);
+    if (Object.keys(lockedCons).length >= 4) dex.badges.four = true;
+    if (s.el >= 0 && s.el < 15) dex.badges.horizon = true;
+    if (s.el > 80) dex.badges.zenith = true;
+    if (s.locked && s.snr >= 45) dex.badges.strong = true;
+    saveDex();
+    if (!silent || isNew) {
+      if (isNew) { chimeCapture(); toast('Captured ' + key + '!'); }
+      else if (!silent) { tone(990, 0.08, 'triangle'); toast(key + ' captured again'); }
+    }
+    renderDex();
+    if (state.selected) showCard(state.selected);
+    return true;
+  }
+
+  /* ---------------- dex ---------------- */
+  function fmtDate(t) {
+    if (!t) return '—';
+    var d = new Date(t);
+    return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  function renderDex() {
+    var keys = Object.keys(dex.caught).sort();
+    $('dexCount').textContent = keys.length + ' captured';
+    var bars = '';
+    ['GPS', 'GLO', 'GAL', 'BDS'].forEach(function (cn) {
+      var n = keys.filter(function (k) { return dex.caught[k].cons === cn; }).length;
+      var pct = Math.min(100, Math.round(n / CONS[cn].total * 100));
+      bars += '<div class="bar"><span style="color:' + CONS[cn].color + '">' + cn + '</span><div class="track"><i style="width:' + pct + '%;background:' + CONS[cn].color + '"></i></div><span>' + n + '/' + CONS[cn].total + '</span></div>';
+    });
+    $('dexBars').innerHTML = bars;
+    var caughtCons = {};
+    keys.forEach(function (k) { caughtCons[dex.caught[k].cons] = true; });
+    var badges = [
+      ['four', '4-Constellation Lock'],
+      ['horizon', 'Horizon Skimmer <15°'],
+      ['zenith', 'Zenith Direct >80°'],
+      ['strong', 'Strong Signal ≥45'],
+      ['all4', 'All 4 Constellations Caught']
+    ];
+    if (['GPS', 'GLO', 'GAL', 'BDS'].every(function (c) { return caughtCons[c]; })) dex.badges.all4 = true;
+    $('dexBadges').innerHTML = badges.map(function (b) {
+      return '<span class="' + (dex.badges[b[0]] ? 'got' : '') + '">' + b[1] + '</span>';
+    }).join('');
+    if (!keys.length) {
+      $('dexList').innerHTML = '<div class="empty">No satellites captured yet.<br>Tap a blip on the radar and press CAPTURE.</div>';
+      return;
+    }
+    $('dexList').innerHTML = keys.map(function (k) {
+      var c = dex.caught[k];
+      var col = (CONS[c.cons] || CONS.UNK).color;
+      return '<div class="dexItem"><i style="background:' + col + '"></i><div><b>' + k + '</b><small>' + (CONS[c.cons] || CONS.UNK).name + '</small></div>' +
+        '<div><span>Best SNR ' + c.bestSnr + ' · lowest ' + (c.lowestEl <= 90 ? c.lowestEl + '°' : '—') + '</span><small>First ' + fmtDate(c.first) + '</small></div>' +
+        '<div>×' + c.count + '</div></div>';
+    }).join('');
+  }
+
+  /* ---------------- compass ---------------- */
+  function onOrient(e) {
+    var h = null;
+    if (typeof e.webkitCompassHeading === 'number') h = e.webkitCompassHeading;
+    else if (e.absolute && typeof e.alpha === 'number') h = 360 - e.alpha;
+    if (h !== null && state.compassOn) state.heading = h;
+  }
+  function toggleCompass() {
+    if (state.compassOn) {
+      state.compassOn = false; state.heading = 0;
+      $('compassBtn').classList.remove('on');
+      return;
+    }
+    var DOE = window.DeviceOrientationEvent;
+    var start = function () {
+      state.compassOn = true;
+      window.addEventListener('deviceorientation', onOrient, true);
+      $('compassBtn').classList.add('on');
+      toast('Compass on — radar rotates with the phone');
+    };
+    if (DOE && typeof DOE.requestPermission === 'function') {
+      DOE.requestPermission().then(function (r) {
+        if (r === 'granted') start(); else toast('Compass permission denied');
+      }).catch(function () { toast('Compass unavailable'); });
+    } else if (DOE) {
+      start();
+    } else {
+      toast('Compass not supported');
+    }
+  }
+
+  /* ---------------- UI wiring ---------------- */
+  $('connectBtn').addEventListener('click', connectFlipper);
+  $('demoBtn').addEventListener('click', function () { if (demoTimer) stopDemo(); else startDemo(); });
+  $('compassBtn').addEventListener('click', toggleCompass);
+  $('cClose').addEventListener('click', function () { state.selected = null; hideCard(); });
+  $('captureBtn').addEventListener('click', function () { if (state.selected) capture(state.selected, false); });
+  $('soundBtn').addEventListener('click', function () {
+    state.sound = !state.sound;
+    try { localStorage.setItem('sathunter.sound', state.sound ? '1' : '0'); } catch (e) {}
+    $('soundBtn').textContent = 'Sound: ' + (state.sound ? 'ON' : 'OFF');
+    if (state.sound) tone(660, 0.08);
+  });
+  function refreshAuto() {
+    $('autoBtn').textContent = 'Auto-capture: ' + (state.autoCapture ? 'ON' : 'OFF');
+    $('autoBtn').classList.toggle('on', state.autoCapture);
+  }
+  $('autoBtn').addEventListener('click', function () {
+    state.autoCapture = !state.autoCapture;
+    try { localStorage.setItem('sathunter.auto', state.autoCapture ? '1' : '0'); } catch (e) {}
+    refreshAuto();
+  });
+  $('resetDexBtn').addEventListener('click', function () {
+    if (window.confirm('Clear all captured satellites?')) {
+      dex = { caught: {}, badges: {} };
+      saveDex();
+      renderDex();
+    }
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('nav button[data-view]'), function (b) {
+    b.addEventListener('click', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('nav button[data-view]'), function (x) { x.classList.remove('active'); });
+      Array.prototype.forEach.call(document.querySelectorAll('.view'), function (v) { v.classList.remove('active'); });
+      b.classList.add('active');
+      $(b.dataset.view).classList.add('active');
+      if (b.dataset.view === 'viewRadar') setTimeout(resize, 30);
+      if (b.dataset.view === 'viewDex') renderDex();
+    });
+  });
+
+  $('soundBtn').textContent = 'Sound: ' + (state.sound ? 'ON' : 'OFF');
+  refreshAuto();
+  renderDex();
+  updateTelemetry();
+  updateBadge();
+  resize();
+  requestAnimationFrame(draw);
+
+  if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    });
+  }
+
+  /* expose for automated checks */
+  window.SatHunter = { feedText: feedText, state: state, startDemo: startDemo, capture: capture, dex: function () { return dex; } };
+})();
+</script>
+</body>
+</html>

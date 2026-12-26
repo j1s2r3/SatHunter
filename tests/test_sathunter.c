@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "../sathunter_app/sathunter_nmea.h"
+#include "../sathunter_app/sathunter_capture.h"
 
 static int fails = 0, checks = 0;
 #define CK(cond, msg)                                                          \
@@ -33,6 +34,21 @@ static const ShSat* find(const ShState* st, uint8_t c, uint16_t prn) {
     for(uint8_t i = 0; i < st->count; i++)
         if(st->sats[i].cons == c && st->sats[i].prn == prn) return &st->sats[i];
     return NULL;
+}
+
+
+static void demo_fill(ShState* st) {
+    sh_state_init(st);
+    for(int i = 0; i < 6; i++) {
+        ShSat* s = &st->sats[st->count++];
+        memset(s, 0, sizeof(*s));
+        s->cons = (i % 2) ? ShConstGalileo : ShConstGps;
+        s->prn = (uint16_t)(3 + i);
+        s->elev = (int8_t)(20 + i * 10);
+        s->az = (int16_t)(i * 50);
+        s->snr = 40;
+        s->locked = true;
+    }
 }
 
 int main(void) {
@@ -223,6 +239,117 @@ int main(void) {
     }
     len = sh_build_snapshot(&st, 6, true, 115200, snap, sizeof(snap));
     CK(len < sizeof(snap) - 1 && strstr(snap, "H,SH1,6,1,115200\n"), "32-sat snapshot fits");
+
+
+    /* ================= SD capture table ================= */
+    {
+        ShCaptureTable t, t2;
+        ShSat a = {.cons = ShConstGps, .prn = 7, .elev = 41, .az = 95, .snr = 38, .locked = true};
+        sh_cap_init(&t);
+        CK(sh_cap_observe(&t, &a, false), "locked GPS-7 captured");
+        CK(t.count == 1 && t.dirty, "new capture added and dirty");
+        t.dirty = false;
+        a.snr = 35; a.elev = 45;
+        sh_cap_observe(&t, &a, false);
+        CK(t.count == 1, "same constellation+PRN deduplicated");
+        CK(!t.dirty, "no improvement -> not dirty");
+        CK(t.items[0].captures_count == 2, "captures_count increments per qualifying snapshot");
+        a.snr = 44;
+        sh_cap_observe(&t, &a, false);
+        CK(t.items[0].best_snr == 44 && t.dirty, "better SNR updates best_snr and marks dirty");
+        t.dirty = false;
+        a.elev = 12;
+        sh_cap_observe(&t, &a, false);
+        CK(t.items[0].min_elev == 12 && t.dirty, "lower elevation updates min_elev and marks dirty");
+        CK(t.items[0].max_elev == 45, "max_elev tracks highest");
+        t.dirty = false;
+        a.elev = 60; a.az = 200;
+        sh_cap_observe(&t, &a, false);
+        CK(t.items[0].min_elev == 12 && t.items[0].max_elev == 60 && t.items[0].last_az == 200,
+           "min kept, max raised, last azimuth stored");
+
+        /* qualification: unlocked and weak -> not captured */
+        ShSat weak = {.cons = ShConstGps, .prn = 8, .elev = 10, .az = 160, .snr = 22, .locked = false};
+        CK(!sh_cap_observe(&t, &weak, false) && t.count == 1, "unlocked SNR<30 not captured");
+        ShSat strong = {.cons = ShConstGalileo, .prn = 11, .elev = 70, .az = 180, .snr = 30, .locked = false};
+        CK(sh_cap_observe(&t, &strong, false) && t.count == 2, "unlocked SNR>=30 captured");
+        CK(!t.items[1].locked_seen, "strong-but-unlocked recorded as not locked");
+        strong.locked = true;
+        t.dirty = false;
+        sh_cap_observe(&t, &strong, false);
+        CK(t.items[1].locked_seen && t.dirty, "locked_seen set later");
+
+        /* same PRN different constellation stays separate */
+        ShSat glo = {.cons = ShConstGlonass, .prn = 7, .elev = 30, .az = 10, .snr = 33, .locked = false};
+        sh_cap_observe(&t, &glo, false);
+        CK(t.count == 3, "GPS-7 and GLO-7 stored separately");
+
+        /* unknown elevation */
+        ShSat noel = {.cons = ShConstBeidou, .prn = 204, .elev = -1, .az = -1, .snr = 40, .locked = true};
+        sh_cap_observe(&t, &noel, false);
+        int bi = sh_cap_find(&t, ShConstBeidou, 204);
+        CK(bi >= 0 && t.items[bi].min_elev == 91, "unknown elevation stored as 91");
+
+        /* Demo exclusion */
+        ShCaptureTable d;
+        sh_cap_init(&d);
+        demo_fill(&st);
+        CK(sh_cap_observe_state(&d, &st, true) == 0 && d.count == 0 && !d.dirty, "Demo snapshot logs nothing");
+        ShSat ds = {.cons = ShConstGps, .prn = 3, .elev = 62, .az = 20, .snr = 45, .locked = true};
+        CK(!sh_cap_observe(&d, &ds, true) && d.count == 0, "Demo satellite observation ignored");
+        CK(sh_cap_observe_state(&d, &st, false) > 0 && d.count > 0, "same snapshot logged when live");
+
+        /* CSV round trip */
+        char csv[8192];
+        size_t cl = sh_cap_write_csv(&t, csv, sizeof(csv));
+        printf("--- captures.csv ---\n%s--- end ---\n", csv);
+        CK(strncmp(csv, SH_CAP_HEADER "\n", strlen(SH_CAP_HEADER) + 1) == 0, "CSV header written");
+        CK(cl == strlen(csv), "CSV length");
+        sh_cap_init(&t2);
+        uint16_t rows = sh_cap_parse_csv(&t2, csv);
+        CK(rows == t.count && t2.count == t.count, "CSV round trip row count");
+        bool same = t2.count == t.count;
+        for(uint8_t i = 0; same && i < t.count; i++) {
+            const ShCapture* x = &t.items[i];
+            const ShCapture* y = &t2.items[i];
+            same = x->cons == y->cons && x->prn == y->prn && x->best_snr == y->best_snr &&
+                   x->min_elev == y->min_elev && x->max_elev == y->max_elev && x->last_az == y->last_az &&
+                   x->locked_seen == y->locked_seen && x->captures_count == y->captures_count;
+        }
+        CK(same, "CSV round trip preserves every field");
+        CK(!t2.dirty, "loading does not mark dirty");
+
+        /* CRLF + junk rows tolerated */
+        sh_cap_init(&t2);
+        rows = sh_cap_parse_csv(&t2, SH_CAP_HEADER "\r\nGPS,7,41,12,77,95,1,5\r\ngarbage\r\nBDS,204,40,91,-1,-1,1,1\r\nXXX,1,1,1,1,1,1,1\nGPS,9\n");
+        CK(rows == 2 && t2.count == 2, "CRLF parsed, junk/unknown rows skipped");
+        CK(t2.items[0].best_snr == 41 && t2.items[0].min_elev == 12 && t2.items[0].captures_count == 5,
+           "loaded row values");
+
+        /* persistence across sessions: load, then observe better values */
+        a.snr = 50; a.elev = 5; a.locked = true;
+        sh_cap_observe(&t2, &a, false);
+        CK(t2.count == 2 && t2.items[0].best_snr == 50 && t2.items[0].min_elev == 5 &&
+               t2.items[0].captures_count == 6 && t2.dirty,
+           "session continues from loaded table");
+
+        /* duplicate rows in file merge, keeping best */
+        sh_cap_init(&t2);
+        sh_cap_parse_csv(&t2, "GPS,7,30,40,50,10,0,2\nGPS,7,45,20,60,11,1,3\n");
+        CK(t2.count == 1 && t2.items[0].best_snr == 45 && t2.items[0].min_elev == 20 &&
+               t2.items[0].max_elev == 60 && t2.items[0].locked_seen && t2.items[0].captures_count == 5,
+           "duplicate CSV rows merged");
+
+        /* capacity limit */
+        sh_cap_init(&t2);
+        for(int i = 1; i <= 140; i++) {
+            ShSat q = {.cons = ShConstBeidou, .prn = (uint16_t)i, .elev = 30, .az = 0, .snr = 35, .locked = true};
+            sh_cap_observe(&t2, &q, false);
+        }
+        CK(t2.count == SH_CAP_MAX && t2.dropped_full == 12, "table capped at 128 unique satellites");
+        cl = sh_cap_write_csv(&t2, csv, sizeof(csv));
+        CK(cl < sizeof(csv) - 1, "full table CSV fits buffer");
+    }
 
     printf("CHECKS %d FAILURES %d\n", checks, fails);
     return fails ? 1 : 0;

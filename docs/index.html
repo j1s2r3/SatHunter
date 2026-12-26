@@ -79,6 +79,20 @@
     border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; font-size: 12px; }
   .dexItem i { width: 10px; height: 10px; border-radius: 50%; }
   .dexItem small { color: var(--muted); display: block; font-size: 10px; }
+  .dexItem .pill { display: inline-block; font-size: 9px; padding: 1px 6px; border-radius: 999px; margin-left: 5px;
+    border: 1px solid var(--line); vertical-align: 1px; letter-spacing: .5px; }
+  .dexItem .pill.demo { color: var(--glo); border-color: rgba(255,177,59,.5); }
+  .dexItem .pill.live { color: var(--gps); border-color: rgba(46,242,192,.45); }
+  .dexItem .pill.mix { color: #c9b6ff; border-color: rgba(169,139,255,.5); }
+  #viewDex { overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  #viewDex #dexList { flex: 0 0 auto; overflow: visible; min-height: 60px; }
+  .backup { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 6px; }
+  .backup .lbl { font-size: 10px; color: var(--muted); letter-spacing: 1px; margin: 2px 0 3px; }
+  .backup textarea { width: 100%; min-height: 90px; background: rgba(0,0,0,.35); color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; font: 11px ui-monospace, Menlo, monospace; padding: 7px; resize: vertical; }
+  .backup .box { display: none; margin-top: 5px; }
+  .backup .box.show { display: block; }
+  .controls.tight button { font-size: 12px; padding: 8px 4px; }
   .empty { color: var(--muted); text-align: center; padding: 30px 10px; font-size: 13px; }
   nav { display: flex; gap: 6px; padding-top: 4px; }
   nav button { padding: 10px 6px; }
@@ -135,7 +149,26 @@
       <div class="bars" id="dexBars"></div>
       <div class="badges" id="dexBadges"></div>
       <div id="dexList"></div>
-      <div class="controls"><button id="autoBtn">Auto-capture: OFF</button><button id="resetDexBtn">Reset Dex</button></div>
+      <div class="controls"><button id="autoBtn">Auto-capture: OFF</button><button id="clearDemoBtn">Clear Demo</button><button id="resetDexBtn">Reset Dex</button></div>
+      <div class="backup">
+        <div class="lbl">BACKUP &amp; RESTORE</div>
+        <div class="controls tight">
+          <button id="exportBtn">Export JSON</button>
+          <button id="copyJsonBtn">Copy JSON</button>
+          <button id="importBtn">Import JSON</button>
+        </div>
+        <div class="box" id="exportBox">
+          <textarea id="exportText" readonly spellcheck="false"></textarea>
+          <div class="hint">Backup text — tap it, Select All, then Copy if the buttons don't work.</div>
+        </div>
+        <div class="box" id="importBox">
+          <div class="controls tight"><button id="pickFileBtn">Choose backup file…</button></div>
+          <input type="file" id="importFile" accept=".json,application/json,text/plain" style="display:none">
+          <textarea id="importText" spellcheck="false" placeholder="…or paste backup JSON here"></textarea>
+          <div class="controls tight"><button id="importPasteBtn" class="primary">Import pasted JSON</button><button id="importCancelBtn">Close</button></div>
+          <div class="hint">Importing merges with your current Dex and never deletes captures.</div>
+        </div>
+      </div>
     </section>
     <section id="viewHelp" class="view">
       <div id="dexList" style="font-size:13px; line-height:1.45; padding: 4px 4px;">
@@ -655,9 +688,13 @@
     var c = dex.caught[key];
     var isNew = !c;
     if (!c) {
-      c = dex.caught[key] = { cons: s.cons, prn: s.prn, bestSnr: 0, lowestEl: 91, highestEl: -1, first: now, count: 0, constellationsAtCapture: 0 };
+      c = dex.caught[key] = { cons: s.cons, prn: s.prn, bestSnr: 0, lowestEl: 91, highestEl: -1, first: now, count: 0, constellationsAtCapture: 0, liveCount: 0, demoCount: 0 };
     }
     c.count++;
+    var src = currentSource();
+    if (src === 'demo') c.demoCount = (c.demoCount || 0) + 1;
+    else c.liveCount = (c.liveCount || 0) + 1;
+    c.source = sourceOf(c);
     c.last = now;
     c.lastSeen = now;
     if (s.snr > c.bestSnr) c.bestSnr = s.snr;
@@ -678,6 +715,174 @@
     renderDex();
     if (state.selected) showCard(state.selected);
     return true;
+  }
+
+  /* ---------------- backup / source helpers ---------------- */
+  function currentSource() {
+    /* Demo Sky in the app, or the Flipper streaming its own DEMO sky, counts as demo. */
+    if (state.source === 'demo') return 'demo';
+    if (state.source === 'ble' && state.flipperDemo) return 'demo';
+    return 'live';
+  }
+  function sourceOf(c) {
+    if (!c) return 'live';
+    var live = c.liveCount || 0, demo = c.demoCount || 0;
+    if (!live && !demo) return c.source === 'demo' ? 'demo' : 'live'; /* legacy entries count as live */
+    if (live && demo) return 'mix';
+    return demo ? 'demo' : 'live';
+  }
+
+  function exportObject() {
+    return {
+      app: 'SatHunter',
+      type: 'dex-backup',
+      version: 2,
+      exportedAt: new Date().toISOString(),
+      caught: dex.caught,
+      badges: dex.badges
+    };
+  }
+  function exportJson() { return JSON.stringify(exportObject(), null, 2); }
+  function backupName() {
+    var d = new Date();
+    function z(n) { return (n < 10 ? '0' : '') + n; }
+    return 'sathunter-dex-' + d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + '.json';
+  }
+  function showExportBox(text) {
+    $('exportText').value = text;
+    $('exportBox').classList.add('show');
+  }
+
+  function doExport() {
+    var text = exportJson();
+    var name = backupName();
+    var downloaded = false;
+    try {
+      var blob = new Blob([text], { type: 'application/json' });
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      if ('download' in a) {
+        a.href = url;
+        a.download = name;
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        downloaded = true;
+      }
+      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    } catch (e) { downloaded = false; }
+    showExportBox(text);
+    toast(downloaded ? 'Backup ready: ' + name : 'Backup text ready below — use Copy JSON');
+  }
+
+  function fallbackCopy(text) {
+    var ta = $('exportText');
+    showExportBox(text);
+    try {
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      return document.execCommand('copy');
+    } catch (e) { return false; }
+  }
+  function doCopy() {
+    var text = exportJson();
+    showExportBox(text);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('Backup JSON copied'); }, function () {
+        toast(fallbackCopy(text) ? 'Backup JSON copied' : 'Select the text below and copy it');
+      });
+    } else {
+      toast(fallbackCopy(text) ? 'Backup JSON copied' : 'Select the text below and copy it');
+    }
+  }
+
+  function num(v, def) { var n = Number(v); return isFinite(n) ? n : def; }
+
+  /* Merge a backup into the current Dex. Never removes existing captures. */
+  function importJson(text) {
+    var data;
+    try { data = JSON.parse(text); } catch (e) { return { ok: false, error: 'Not valid JSON' }; }
+    if (!data || typeof data !== 'object') return { ok: false, error: 'Not a SatHunter backup' };
+    var caught = data.caught && typeof data.caught === 'object' ? data.caught : null;
+    if (!caught && !data.type && !data.badges) {
+      /* maybe the raw caught map itself */
+      var ks = Object.keys(data);
+      if (ks.length && ks.every(function (k) { return /^[A-Z]{3}-\d+$/.test(k); })) caught = data;
+    }
+    if (!caught) return { ok: false, error: 'No captures found in backup' };
+    var added = 0, merged = 0, skipped = 0;
+    Object.keys(caught).forEach(function (key) {
+      var inc = caught[key];
+      if (!inc || typeof inc !== 'object' || !/^[A-Z]{3}-\d{1,3}$/.test(key)) { skipped++; return; }
+      var parts = key.split('-');
+      var cur = dex.caught[key];
+      var incLive = num(inc.liveCount, 0), incDemo = num(inc.demoCount, 0);
+      if (!incLive && !incDemo) {
+        if (inc.source === 'demo') incDemo = num(inc.count, 1); else incLive = num(inc.count, 1);
+      }
+      if (!cur) {
+        cur = dex.caught[key] = {
+          cons: typeof inc.cons === 'string' ? inc.cons : parts[0],
+          prn: num(inc.prn, +parts[1]),
+          bestSnr: num(inc.bestSnr, 0),
+          lowestEl: num(inc.lowestEl, 91),
+          highestEl: num(inc.highestEl, -1),
+          first: num(inc.first, Date.now()),
+          last: num(inc.last, 0) || undefined,
+          count: num(inc.count, 1),
+          constellationsAtCapture: num(inc.constellationsAtCapture, 0),
+          liveCount: incLive,
+          demoCount: incDemo
+        };
+        added++;
+      } else {
+        cur.bestSnr = Math.max(num(cur.bestSnr, 0), num(inc.bestSnr, 0));
+        cur.lowestEl = Math.min(num(cur.lowestEl, 91), num(inc.lowestEl, 91));
+        cur.highestEl = Math.max(num(cur.highestEl, -1), num(inc.highestEl, -1));
+        var f1 = num(cur.first, Infinity), f2 = num(inc.first, Infinity);
+        cur.first = Math.min(f1, f2);
+        if (!isFinite(cur.first)) cur.first = Date.now();
+        cur.last = Math.max(num(cur.last, 0), num(inc.last, 0)) || cur.last;
+        cur.count = Math.max(num(cur.count, 0), num(inc.count, 0));
+        cur.constellationsAtCapture = Math.max(num(cur.constellationsAtCapture, 0), num(inc.constellationsAtCapture, 0));
+        var curLive = cur.liveCount || 0, curDemo = cur.demoCount || 0;
+        if (!curLive && !curDemo) { if (cur.source === 'demo') curDemo = num(cur.count, 1); else curLive = num(cur.count, 1); }
+        cur.liveCount = Math.max(curLive, incLive);
+        cur.demoCount = Math.max(curDemo, incDemo);
+        merged++;
+      }
+      cur.source = sourceOf(cur);
+    });
+    if (data.badges && typeof data.badges === 'object') {
+      Object.keys(data.badges).forEach(function (b) { if (data.badges[b]) dex.badges[b] = true; });
+    }
+    saveDex();
+    renderDex();
+    return { ok: true, added: added, merged: merged, skipped: skipped };
+  }
+
+  function reportImport(r) {
+    if (!r.ok) { toast('Import failed: ' + r.error); return; }
+    toast('Imported: ' + r.added + ' new, ' + r.merged + ' merged');
+    $('importBox').classList.remove('show');
+  }
+
+  function clearDemo() {
+    var removed = 0, kept = 0;
+    Object.keys(dex.caught).forEach(function (k) {
+      var c = dex.caught[k];
+      var src = sourceOf(c);
+      if (src === 'demo') { delete dex.caught[k]; removed++; }
+      else {
+        if (src === 'mix') { c.demoCount = 0; c.source = 'live'; }
+        kept++;
+      }
+    });
+    saveDex();
+    renderDex();
+    return { removed: removed, kept: kept };
   }
 
   /* ---------------- dex ---------------- */
@@ -716,7 +921,9 @@
     $('dexList').innerHTML = keys.map(function (k) {
       var c = dex.caught[k];
       var col = (CONS[c.cons] || CONS.UNK).color;
-      return '<div class="dexItem"><i style="background:' + col + '"></i><div><b>' + k + '</b><small>' + (CONS[c.cons] || CONS.UNK).name + '</small></div>' +
+      var src = sourceOf(c);
+      var pill = '<span class="pill ' + src + '">' + (src === 'demo' ? 'DEMO' : src === 'mix' ? 'LIVE+DEMO' : 'LIVE') + '</span>';
+      return '<div class="dexItem"><i style="background:' + col + '"></i><div><b>' + k + '</b>' + pill + '<small>' + (CONS[c.cons] || CONS.UNK).name + '</small></div>' +
         '<div><span>Best SNR ' + c.bestSnr + ' · lowest ' + (c.lowestEl <= 90 ? c.lowestEl + '°' : '—') + '</span><small>First ' + fmtDate(c.first) + '</small></div>' +
         '<div>×' + c.count + '</div></div>';
     }).join('');
@@ -774,6 +981,37 @@
     try { localStorage.setItem('sathunter.auto', state.autoCapture ? '1' : '0'); } catch (e) {}
     refreshAuto();
   });
+  $('exportBtn').addEventListener('click', doExport);
+  $('copyJsonBtn').addEventListener('click', doCopy);
+  $('importBtn').addEventListener('click', function () {
+    $('importBox').classList.toggle('show');
+  });
+  $('importCancelBtn').addEventListener('click', function () { $('importBox').classList.remove('show'); });
+  $('pickFileBtn').addEventListener('click', function () { $('importFile').click(); });
+  $('importFile').addEventListener('change', function (ev) {
+    var file = ev.target.files && ev.target.files[0];
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function () { reportImport(importJson(String(reader.result || ''))); };
+    reader.onerror = function () { toast('Could not read that file'); };
+    reader.readAsText(file);
+    ev.target.value = '';
+  });
+  $('importPasteBtn').addEventListener('click', function () {
+    var text = $('importText').value.trim();
+    if (!text) { toast('Paste backup JSON first'); return; }
+    var r = importJson(text);
+    if (r.ok) $('importText').value = '';
+    reportImport(r);
+  });
+  $('clearDemoBtn').addEventListener('click', function () {
+    var n = Object.keys(dex.caught).filter(function (k) { return sourceOf(dex.caught[k]) === 'demo'; }).length;
+    if (!n) { toast('No demo-only captures to clear'); return; }
+    if (window.confirm('Remove ' + n + ' demo-only capture(s)? Real live captures stay.')) {
+      var r = clearDemo();
+      toast('Cleared ' + r.removed + ' demo capture(s)');
+    }
+  });
   $('resetDexBtn').addEventListener('click', function () {
     if (window.confirm('Clear all captured satellites?')) {
       dex = { caught: {}, badges: {} };
@@ -807,7 +1045,7 @@
   }
 
   /* expose for automated checks */
-  window.SatHunter = { feedText: feedText, state: state, startDemo: startDemo, capture: capture, dex: function () { return dex; } };
+  window.SatHunter = { feedText: feedText, state: state, startDemo: startDemo, capture: capture, dex: function () { return dex; }, exportJson: exportJson, importJson: importJson, clearDemo: clearDemo, sourceOf: sourceOf };
 })();
 </script>
 </body>

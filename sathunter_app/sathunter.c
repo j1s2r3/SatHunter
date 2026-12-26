@@ -27,6 +27,7 @@
 #include <profiles/serial_profile.h>
 #include <expansion/expansion.h>
 #include <gui/gui.h>
+#include <storage/storage.h>
 #include <input/input.h>
 
 #include <string.h>
@@ -34,6 +35,7 @@
 #include <stdlib.h>
 
 #include "sathunter_nmea.h"
+#include "sathunter_capture.h"
 
 #define TAG "SatHunter"
 
@@ -102,6 +104,12 @@ typedef struct {
     size_t txq_len;
     uint32_t ble_sent_bytes;
     uint32_t ble_dropped;
+
+    Storage* storage;
+    ShCaptureTable* captures; /* persistent real-sky captures (heap) */
+    bool captures_changed; /* any change incl. counters, saved on exit */
+    uint32_t last_flush_tick;
+    bool sd_ok;
 } SatHunterApp;
 
 /* ------------------------------------------------------------------ */
@@ -259,6 +267,71 @@ static void demo_generate(ShState* st, uint32_t t_s) {
 }
 
 /* ------------------------------------------------------------------ */
+/* SD card capture log                                                 */
+/* ------------------------------------------------------------------ */
+
+#define SH_DATA_DIR      EXT_PATH("apps_data/sathunter")
+#define SH_CAPTURE_PATH  SH_DATA_DIR "/captures.csv"
+#define SH_FLUSH_TICKS   50u /* at most one SD write every 5 s */
+#define SH_CSV_BUF       (64u + SH_CAP_MAX * 48u)
+#define SH_LOAD_MAX      16384u
+
+static void captures_load(SatHunterApp* app) {
+    storage_simply_mkdir(app->storage, EXT_PATH("apps_data"));
+    storage_simply_mkdir(app->storage, SH_DATA_DIR);
+    app->sd_ok = storage_common_stat(app->storage, SH_DATA_DIR, NULL) == FSE_OK;
+    File* f = storage_file_alloc(app->storage);
+    if(storage_file_open(f, SH_CAPTURE_PATH, FSAM_READ, FSOM_OPEN_EXISTING)) {
+        uint64_t size = storage_file_size(f);
+        if(size > SH_LOAD_MAX) size = SH_LOAD_MAX;
+        char* buf = malloc((size_t)size + 1u);
+        if(buf) {
+            size_t got = storage_file_read(f, buf, (size_t)size);
+            buf[got] = 0;
+            sh_cap_parse_csv(app->captures, buf);
+            free(buf);
+        }
+        app->sd_ok = true;
+    }
+    storage_file_close(f);
+    storage_file_free(f);
+    app->captures->dirty = false;
+    app->captures_changed = false;
+}
+
+static bool captures_save(SatHunterApp* app) {
+    char* buf = malloc(SH_CSV_BUF);
+    if(!buf) return false;
+    size_t len = sh_cap_write_csv(app->captures, buf, SH_CSV_BUF);
+    bool ok = false;
+    File* f = storage_file_alloc(app->storage);
+    if(storage_file_open(f, SH_CAPTURE_PATH, FSAM_WRITE, FSOM_CREATE_ALWAYS)) {
+        ok = storage_file_write(f, buf, len) == len;
+    }
+    storage_file_close(f);
+    storage_file_free(f);
+    free(buf);
+    app->sd_ok = ok;
+    if(ok) {
+        app->captures->dirty = false;
+        app->captures_changed = false;
+        app->last_flush_tick = app->ticks;
+    }
+    return ok;
+}
+
+static void captures_update(SatHunterApp* app) {
+    if(app->demo) return; /* Demo sky is never logged */
+    uint8_t before_dirty = app->captures->dirty ? 1 : 0;
+    uint8_t n = sh_cap_observe_state(app->captures, &app->gps, false);
+    if(n > 0) app->captures_changed = true;
+    (void)before_dirty;
+    if(app->captures->dirty && (app->ticks - app->last_flush_tick) >= SH_FLUSH_TICKS) {
+        captures_save(app);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Logic                                                               */
 /* ------------------------------------------------------------------ */
 
@@ -334,6 +407,7 @@ static void tick(SatHunterApp* app) {
     if((app->ticks % SNAPSHOT_TICKS) == 0) {
         sh_expire(&app->gps, now);
         if(app->demo) demo_generate(&app->demo_state, app->ticks / 10u);
+        captures_update(app);
         make_snapshot(app);
     }
     txq_pump(app);
@@ -428,6 +502,12 @@ static void draw_callback(Canvas* canvas, void* context) {
             (unsigned)sh_count_const(st, ShConstGalileo, false),
             (unsigned)sh_count_const(st, ShConstBeidou, false));
         canvas_draw_str(canvas, 2, 52, buf);
+        snprintf(
+            buf,
+            sizeof(buf),
+            app->sd_ok ? "SD:%u" : "SD:--",
+            (unsigned)app->captures->count);
+        canvas_draw_str_aligned(canvas, 126, 52, AlignRight, AlignBottom, buf);
     } else {
         static const uint8_t cs[4] = {ShConstGps, ShConstGlonass, ShConstGalileo, ShConstBeidou};
         static const char* names[4] = {"GPS", "GLO", "GAL", "BDS"};
@@ -447,9 +527,10 @@ static void draw_callback(Canvas* canvas, void* context) {
         snprintf(
             buf,
             sizeof(buf),
-            "BLE tx %lu B%s",
+            "BLE tx %lu B  SD:%u%s",
             (unsigned long)app->ble_sent_bytes,
-            app->demo ? "  DEMO" : "");
+            (unsigned)app->captures->count,
+            app->demo ? " DEMO" : "");
         canvas_draw_str(canvas, 2, 52, buf);
     }
 
@@ -488,6 +569,12 @@ int32_t sathunter_app(void* p) {
     app->running = true;
     app->baud_mode = 0;
     app->baud_idx = 0; /* start probing at 9600 (GPS module default) */
+
+    /* Persistent capture log on the SD card */
+    app->captures = malloc(sizeof(ShCaptureTable));
+    sh_cap_init(app->captures);
+    app->storage = furi_record_open(RECORD_STORAGE);
+    captures_load(app);
 
     /* Take the serial port cleanly from the Expansion service */
     app->expansion = furi_record_open(RECORD_EXPANSION);
@@ -534,6 +621,7 @@ int32_t sathunter_app(void* p) {
 
     furi_mutex_acquire(app->mutex, FuriWaitForever);
     uart_close(app);
+    if(app->captures_changed || app->captures->dirty) captures_save(app);
     furi_mutex_release(app->mutex);
 
     if(app->profile) {
@@ -548,6 +636,7 @@ int32_t sathunter_app(void* p) {
     gui_remove_view_port(app->gui, app->view_port);
     view_port_free(app->view_port);
     furi_record_close(RECORD_GUI);
+    furi_record_close(RECORD_STORAGE);
 
     expansion_enable(app->expansion);
     furi_record_close(RECORD_EXPANSION);
@@ -555,6 +644,7 @@ int32_t sathunter_app(void* p) {
     furi_stream_buffer_free(app->rx_stream);
     furi_message_queue_free(app->queue);
     furi_mutex_free(app->mutex);
+    free(app->captures);
     free(app);
     return 0;
 }
